@@ -326,15 +326,16 @@ def get_candlesticks_cached(
                 data = json.loads(cache_file.read_text(encoding="utf-8"))
                 if data.get("candlesticks"):
                     cached_src = data.get("_quote_source", "eix")
-                    _, age_cached = is_candles_stale(data.get("candlesticks") or [])
-                    # Wenn Kerze vom Vortag oder älter ist (age_cached >= 1 Handelstag) oder unlesbar (< 0):
-                    # Cache invalidieren und beide Befehle (eix + ggf. gettex) frisch ausführen
-                    if age_cached == 0:
+                    is_stale_cached, age_cached = is_candles_stale(data.get("candlesticks") or [])
+                    # Kerzen von heute (0) oder vom Vortag (1 Handelstag) sind aktuell -> gültiger Cache-Hit.
+                    # Nur wenn die Kerze älter als der Vortag ist (is_stale_cached == True) oder unlesbar (< 0),
+                    # wird der Cache invalidiert und eix + ggf. gettex neu geladen.
+                    if not is_stale_cached and age_cached >= 0:
                         logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
                         _check_candlesticks_freshness(isin, timeframe, data)
                         return data
                     logger.info(
-                        f"[CACHE-INVALIDATE] {cache_file}: Kerze vom Vortag oder älter ({age_cached} Handelstage alt, Quelle={cached_src}) -> lade neu..."
+                        f"[CACHE-INVALIDATE] {cache_file}: Kerze älter als Vortag ({age_cached} Handelstage alt, Quelle={cached_src}) -> lade neu..."
                     )
             except json.JSONDecodeError:
                 pass
