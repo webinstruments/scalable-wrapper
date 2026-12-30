@@ -85,6 +85,7 @@ INDEX_ETF_ISINS = {
 EXTRA_ISINS: List[str] = list(INDEX_ETF_ISINS)
 
 def count_significant_decimals(price_val: Any) -> int:
+    # Zaehlt echte Nachkommastellen ohne nachgestellte Nullen (z. B. 1.600000 -> 1)
     if price_val is None:
         return 0
     try:
@@ -95,11 +96,13 @@ def count_significant_decimals(price_val: Any) -> int:
     return len(s.split(".")[1]) if "." in s else 0
 
 def format_target_price(raw_price: float) -> float:
+    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
     cleaned = round(raw_price, 6)
     decimals = count_significant_decimals(cleaned)
 
     if decimals > 3:
         res = round(cleaned, 3)
+        # Falls durch das Runden (z. B. 10.1299 -> 10.13) weniger als 3 Stellen entstehen
         dec_res = count_significant_decimals(res)
         return round(res + 0.001, 3) if dec_res < 3 else res
     elif decimals < 3:
@@ -157,6 +160,7 @@ def cleanup_price_alerts() -> None:
                 continue
             price_val = item.get("price")
             sig_dec = count_significant_decimals(price_val)
+            # Manuell gesetzte Alerts (< 3 Nachkommastellen) ueberspringen
             if sig_dec < 3:
                 logger.info(
                     f"[{idx}/{len(items)}] Behalte {aid} ({item.get('name', '?')} @ {price_val} -> {sig_dec} Nachkommastellen)"
@@ -236,6 +240,7 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         is_index_etf = (isin in INDEX_ETF_ISINS)
 
         if stale_candles:
+            # Bei Stale-Candles (Warnung oder Error): aktueller Kurs als Basis, 4.5% (bzw. 2.0% Index-ETF), keine Vortagesdifferenz
             atr_14d = 0.0
             prev_close = None
             perf = None
@@ -319,6 +324,7 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
                 prev_display = "n/a"
 
             if atr_14d > 0 and base_price > 0:
+                # 1.2 * ATR(14) fuer Aktien in Portfolio-Groups mit Praefix 'eu', sonst 1.8 * ATR(14)
                 atr_mult = EU_STOCK_ATR_MULTIPLIER if (is_stock and is_eu_group) else ATR_ALERT_MULTIPLIER
                 raw_alert_pct = (atr_mult * atr_14d) / base_price
                 if is_index_etf:
