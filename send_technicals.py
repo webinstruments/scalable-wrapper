@@ -4,7 +4,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from send_utils import get_json_path, log_notification, send_notification
+from common.send_utils import get_json_path, log_notification, send_notification
 
 JSON_FILE = get_json_path(__file__)
 MIN_TREND_CRV = 1.2

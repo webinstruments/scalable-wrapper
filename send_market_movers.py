@@ -4,7 +4,7 @@ from typing import Optional
 
 from loguru import logger
 
-from send_utils import get_json_path, log_notification, send_notification
+from common.send_utils import get_json_path, log_notification, send_notification
 
 JSON_FILE = get_json_path(__file__)
 BENCHMARK_ISIN = "IE00B53SZB19"

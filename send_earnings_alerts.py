@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timezone
-from send_utils import LOCAL_TZ, get_json_path, send_notification
+from common.send_utils import LOCAL_TZ, get_json_path, send_notification
 
 JSON_FILE = get_json_path(__file__)
 

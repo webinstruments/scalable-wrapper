@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from log_config import logger
+from common.log_config import logger
 
 SECTOR_DIR = Path("ssector")
 OPENFIGI_URL = urllib.parse.urlunparse(
