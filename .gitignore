@@ -1,0 +1,6 @@
+scache
+slogs
+sresults
+snoti
+*.sh
+__pycache__
