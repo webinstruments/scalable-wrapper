@@ -7,7 +7,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 
 from common.broker_utils import (
-    is_candles_stale,
     CACHE_DIR,
     WATCHLIST_PORTFOLIO_ID,
     collect_all_watchlist_isins,
@@ -175,8 +174,10 @@ def main() -> None:
         d_3m = get_candlesticks_cached(isin, timeframe="three_months", retry_on_error=True)
         candles_3m = d_3m.get("candlesticks", []) if d_3m else []
 
-        stale_1y, age_1y = is_candles_stale(candles_1y)
-        stale_3m, age_3m = is_candles_stale(candles_3m) if candles_3m else (True, -1)
+        stale_1y = d_1y.get("is_stale", False)
+        age_1y = d_1y.get("stale_age_days", -1)
+        stale_3m = d_3m.get("is_stale", True) if d_3m else True
+        age_3m = d_3m.get("stale_age_days", -1) if d_3m else -1
         is_stale = stale_1y or stale_3m
 
         if is_stale:

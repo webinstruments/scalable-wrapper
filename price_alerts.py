@@ -39,7 +39,6 @@ from common.broker_utils import (
     get_candlesticks_cached,
     get_live_quotes,
     get_output_json_path,
-    is_candles_stale,
     parse_res,
     run_cli,
     save_json,
@@ -189,7 +188,8 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         last_candle = candles[-1]
         candle_date = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
         candle_close = float(last_candle["close"])
-        stale_candles, age_days = is_candles_stale(candles)
+        stale_candles = c_payload.get("is_stale", False)
+        age_days = c_payload.get("stale_age_days", -1)
 
         q = live_quotes.get(isin)
         q_date = (q.get("timestamp_utc") or "")[:10] if q else ""

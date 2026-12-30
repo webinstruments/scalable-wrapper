@@ -232,7 +232,7 @@ def count_business_days(start_date: date, end_date: date) -> int:
     cur = start_date
     while cur < end_date:
         cur += timedelta(days=1)
-        if cur.weekday() < 5:  # 0=Mo .. 4=Fr (Sa=5, So=6 werden ignoriert)
+        if cur.weekday() < 5:  # Mo-Fr (Sa/So ausgenommen)
             days += 1
     return days
 
@@ -256,28 +256,24 @@ def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = 1) -> T
 def _check_candlesticks_freshness(
     isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = 1, error_age_days: int = 4
 ) -> None:
-    candles = data.get("candlesticks") or []
-    if not candles:
-        return
-    last_candle = candles[-1]
-    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
-    if not last_ts:
-        return
-    try:
-        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
-        today = datetime.now(timezone.utc).date()
-        age_days = count_business_days(last_date, today)
-        if age_days > error_age_days:
-            logger.error(
-                f"[STALE-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {error_age_days})!"
-            )
-        elif age_days > warn_age_days:
-            logger.warning(
-                f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {warn_age_days})"
-            )
-    except ValueError:
-        pass
+    is_stale, age_days = is_candles_stale(data.get("candlesticks") or [], warn_age_days=warn_age_days)
+    data["is_stale"] = is_stale
+    data["stale_age_days"] = age_days
 
+    if not is_stale or age_days < 0:
+        return
+
+    last_candle = (data.get("candlesticks") or [{}])[-1]
+    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
+
+    if age_days > error_age_days:
+        logger.error(
+            f"[STALE-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {error_age_days})!"
+        )
+    else:
+        logger.warning(
+            f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {warn_age_days})"
+        )
 
 def get_candlesticks_cached(
     isin: str,

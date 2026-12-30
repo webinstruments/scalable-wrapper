@@ -21,19 +21,6 @@ OUT_JSON = get_output_json_path(__file__)
 STALE_WARN_AGE_DAYS = 1  # Ab > 1 Tag gilt die Kerze als veraltet (stale)
 
 
-def is_candles_stale(candles, warn_age_days=STALE_WARN_AGE_DAYS):
-    if not candles:
-        return True, -1
-    last_candle = candles[-1]
-    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
-    if not last_ts:
-        return True, -1
-    try:
-        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
-        age_days = (datetime.now(timezone.utc).date() - last_date).days
-        return age_days > warn_age_days, age_days
-    except ValueError:
-        return True, -1
 
 
 def get_vols(ticker):
@@ -63,7 +50,8 @@ def get_macro(isin):
     wcs = d.get("candlesticks", [])
     if len(wcs) < 40:
         return None
-    stale, age_days = is_candles_stale(wcs)
+    stale = d.get("is_stale", False)
+    age_days = d.get("stale_age_days", -1)
     if stale:
         logger.warning(f"[SKIP-MACRO] {isin} (one_year): Kerzen veraltet ({age_days} Tage alt) – überspringe Macro-Berechnung.")
         return None
@@ -315,7 +303,8 @@ def main():
         if not d:
             continue
         candles = d.get("candlesticks", [])
-        stale, age_days = is_candles_stale(candles)
+        stale = d.get("is_stale", False)
+        age_days = d.get("stale_age_days", -1)
         if stale:
             logger.warning(f"  -> [STALE: {age_days}d] Berechne nur RSI (Trend/Pattern übersprungen).")
 
