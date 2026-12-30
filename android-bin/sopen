@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FILTER="${1:-}"
+DATE_DIR="${2:-$(date +%Y%m%d)}"
+TARGET_DIR="snoti/${DATE_DIR}"
+OUT_FILE="/sdcard/Documents/snoti_export.txt"
+
+if [ ! -d "$TARGET_DIR" ]; then
+    echo "❌ Ordner nicht gefunden: $TARGET_DIR" >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$OUT_FILE")"
+
+# Zieldatei leeren / neu anlegen (wird bei jedem Run überschrieben)
+: > "$OUT_FILE"
+
+FOUND=0
+for f in "$TARGET_DIR"/*"$FILTER"*; do
+    [ -f "$f" ] || continue
+    FOUND=1
+    {
+        echo "========================================"
+        echo "FILE: $(basename "$f")"
+        echo "========================================"
+        cat "$f"
+        echo -e "\n"
+    } >> "$OUT_FILE"
+done
+
+if [ "$FOUND" -eq 0 ]; then
+    echo "⚠️ Keine Dateien gefunden für Filter '*${FILTER}*' in $TARGET_DIR"
+    exit 1
+fi
+
+echo "✅ Alle Dateien zusammengeführt in: $OUT_FILE"
+termux-open --content-type text/plain "$OUT_FILE"

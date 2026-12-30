@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+termux-wake-lock
+trap 'termux-wake-unlock' EXIT
+
+python3 price_alerts.py 1

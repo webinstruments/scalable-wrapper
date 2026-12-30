@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Prüfen, ob alle erforderlichen Umgebungsvariablen gesetzt sind
+REQUIRED_VARS=("SCW_BROKER1" "SCW_BROKER2" "SCW_BROKER3")
+
+for var in "${REQUIRED_VARS[@]}"; do
+    if [[ -z "${!var:-}" ]]; then
+        echo "❌ FEHLER: Umgebungsvariable '$var' ist nicht gesetzt oder leer." >&2
+        exit 1
+    fi
+done
+
+# 2. Alle getrackten und ungetrackten (nicht-ignorierten) Dateien durchsuchen
+echo "🔍 Prüfe Dateien auf geleakte Portfolio-IDs..."
+
+FOUND=0
+for var in "${REQUIRED_VARS[@]}"; do
+    val="${!var}"
+    if git grep -nI -F --untracked -- "$val"; then
+        echo "❌ TREFFER gefunden für Inhalt von $var!" >&2
+        FOUND=1
+    fi
+done
+
+if [[ "$FOUND" -ne 0 ]]; then
+    echo "🛑 Vorgang abgebrochen! Mindestens eine Portfolio-ID wurde im Code gefunden." >&2
+    exit 1
+fi
+
+echo "✅ Keine sensiblen IDs gefunden."
+
+# 3. Optional: Wenn Argumente übergeben wurden, direkt committen
+if [[ $# -gt 0 ]]; then
+    COMMIT_MSG="$*"
+    echo "📝 Führe 'git commit -m \"$COMMIT_MSG\"' aus..."
+    git commit -m "$COMMIT_MSG"
+fi
+
+# 4. Push ausführen
+echo "🚀 Führe 'git push' aus..."
+git push
