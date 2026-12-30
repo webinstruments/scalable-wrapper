@@ -18,7 +18,6 @@ from common.broker_utils import (
 
 WATCHLIST = sys.argv[1] if len(sys.argv) > 1 else "watchlist.txt"
 OUT_JSON = get_output_json_path(__file__)
-STALE_WARN_AGE_DAYS = 1  # Ab > 1 Tag gilt die Kerze als veraltet (stale)
 
 
 

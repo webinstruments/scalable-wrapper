@@ -31,6 +31,7 @@ ERROR_RETRY_WAIT = 10
 RESULTS_DIR = Path("sresults")
 CACHE_DIR = Path("scache")
 CACHE_TTL_SECONDS = 2 * 60 * 60  # 2 Stunden
+STALE_WARN_AGE_DAYS = 1
 
 DEFAULT_EXCLUDED_SECURITY_TYPES: Set[str] = {"DERIVATIVE"}
 DEFAULT_EXCLUDED_ISIN_PREFIXES: Tuple[str, ...] = ("XS",)
@@ -237,7 +238,7 @@ def count_business_days(start_date: date, end_date: date) -> int:
     return days
 
 
-def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = 1) -> Tuple[bool, int]:
+def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = STALE_WARN_AGE_DAYS) -> Tuple[bool, int]:
     if not candles:
         return True, -1
     last_candle = candles[-1]
@@ -254,7 +255,7 @@ def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = 1) -> T
 
 
 def _check_candlesticks_freshness(
-    isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = 1, error_age_days: int = 4
+    isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = STALE_WARN_AGE_DAYS, error_age_days: int = 4
 ) -> None:
     is_stale, age_days = is_candles_stale(data.get("candlesticks") or [], warn_age_days=warn_age_days)
     data["is_stale"] = is_stale

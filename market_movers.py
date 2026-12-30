@@ -1,4 +1,3 @@
-from datetime import datetime, timezone
 import math
 import sys
 from pathlib import Path
@@ -22,7 +21,6 @@ VCP_MAX_ATR_RATIO = 0.75       # 5d-ATR <= 75% der 20d-ATR (deutliche Volatilita
 OUTLIER_MIN_ATR = 0.5          # Ab +/- 0.5x skalierter ATR gilt eine Bewegung als Ausreisser
 BENCHMARK_ISIN = "IE00B53SZB19"
 BENCHMARK_NAME = "NASDAQ 100"
-STALE_WARN_AGE_DAYS = 1        # Ab > 1 Tag gelten Kerzen als veraltet (stale)
 OUT_JSON = get_output_json_path(__file__)
 
 
