@@ -24,6 +24,8 @@ BENCHMARK_NAME = "NASDAQ 100"
 OUT_JSON = get_output_json_path(__file__)
 
 
+
+
 def load_assets() -> Dict[str, str]:
     if len(sys.argv) > 1 and Path(sys.argv[1]).exists():
         p = Path(sys.argv[1])
@@ -142,7 +144,6 @@ def build_low_strategy(
         "rule": rule,
     }
 
-
 def main() -> None:
     assets = load_assets()
     total = len(assets)
@@ -171,9 +172,18 @@ def main() -> None:
         d_3m = get_candlesticks_cached(isin, timeframe="three_months", retry_on_error=True)
         candles_3m = d_3m.get("candlesticks", []) if d_3m else []
 
+        stale_1y = d_1y.get("is_stale", False)
+        age_1y = d_1y.get("stale_age_days", -1)
+        stale_3m = d_3m.get("is_stale", True) if d_3m else True
+        age_3m = d_3m.get("stale_age_days", -1) if d_3m else -1
+        is_stale = stale_1y or stale_3m
+
+        if is_stale:
+            logger.info(f"[{idx}/{total}] {isin} | {name}: Kerzen veraltet (1Y:{age_1y}d, 3M:{age_3m}d) -> berechne 1W/ATR ohne Tight Bases & Trading-Ideen.")
+
         curr = (d_3m or d_1y).get("currency", "EUR")
         ref_candle = candles_3m[-1] if candles_3m else candles_1y[-1]
-        price_date = (ref_candle.get("start_time_utc") or "")[:10]
+        price_date = (ref_candle.get("end_time_utc") or ref_candle.get("start_time_utc") or "")[:10]
         current_price = float(ref_candle["close"])
 
         lows = [float(c["low"]) for c in candles_1y if c.get("low") is not None]
@@ -216,6 +226,7 @@ def main() -> None:
             "name": name,
             "currency": curr,
             "price_date": price_date,
+            "is_stale": is_stale,
             "close": round(current_price, 4),
             "low_52w": round(low_52w, 4),
             "high_52w": round(high_52w, 4),
@@ -240,21 +251,20 @@ def main() -> None:
 
         if dist_from_low_pct <= MAX_DIST_FROM_LOW_PCT:
             low_item = dict(item)
-            low_item["strategy"] = build_low_strategy(
-                current_price, low_52w, atr_14d, perf_1w_pct, candles_3m
+            low_item["strategy"] = (
+                None if is_stale else build_low_strategy(current_price, low_52w, atr_14d, perf_1w_pct, candles_3m)
             )
             near_low.append(low_item)
 
         if (
-            len(candles_3m) >= 20
+            not is_stale
+            and len(candles_3m) >= 20
             and dist_from_high_pct >= MAX_DIST_FROM_HIGH_PCT
             and atr_contraction is not None
             and atr_contraction <= VCP_MAX_ATR_RATIO
         ):
             tb_item = dict(item)
-            tb_item["strategy"] = build_tight_base_strategy(
-                current_price, high_52w, atr_14d, candles_3m
-            )
+            tb_item["strategy"] = build_tight_base_strategy(current_price, high_52w, atr_14d, candles_3m)
             tight_bases.append(tb_item)
 
         if rating_1w in ("GUT", "STARK", "SEHR STARK") or rating_1m in ("GUT", "STARK", "SEHR STARK"):
@@ -266,10 +276,11 @@ def main() -> None:
         p1w_str = f"{perf_1w_pct:+.2f}% ({rating_1w})" if perf_1w_pct is not None else "n/a"
         p1m_str = f"{perf_1m_pct:+.2f}% ({rating_1m})" if perf_1m_pct is not None else "n/a"
         vcp_str = f" | VCP:{atr_contraction:.2f}x" if atr_contraction is not None else ""
+        stale_str = " [STALE - keine TightBase/Strategie]" if is_stale else ""
         logger.info(
             f"[{idx}/{total}] {isin} | {name}: Kurs={current_price:.2f} {curr} | "
             f"52W-Low=+{dist_from_low_pct:.2f}% | 52W-High={dist_from_high_pct:+.2f}%{vcp_str} | "
-            f"1W={p1w_str} | 1M={p1m_str}"
+            f"1W={p1w_str} | 1M={p1m_str}{stale_str}"
         )
 
     all_items.sort(key=lambda x: x["atr_14d_pct"], reverse=True)
