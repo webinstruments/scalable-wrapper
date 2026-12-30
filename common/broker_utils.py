@@ -2,12 +2,12 @@ import json
 import os
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common.log_config import logger
-from sector_utils import enrich_isins_with_sectors
+from common.sector_utils import enrich_isins_with_sectors
 
 
 def require_env(name: str) -> str:
@@ -224,25 +224,56 @@ def get_live_quotes(
     return quotes_map
 
 
+
+def count_business_days(start_date: date, end_date: date) -> int:
+    if end_date <= start_date:
+        return 0
+    days = 0
+    cur = start_date
+    while cur < end_date:
+        cur += timedelta(days=1)
+        if cur.weekday() < 5:  # 0=Mo .. 4=Fr (Sa=5, So=6 werden ignoriert)
+            days += 1
+    return days
+
+
+def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = 1) -> Tuple[bool, int]:
+    if not candles:
+        return True, -1
+    last_candle = candles[-1]
+    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
+    if not last_ts:
+        return True, -1
+    try:
+        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
+        today = datetime.now(timezone.utc).date()
+        age_bdays = count_business_days(last_date, today)
+        return age_bdays > warn_age_days, age_bdays
+    except ValueError:
+        return True, -1
+
+
 def _check_candlesticks_freshness(
     isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = 1, error_age_days: int = 4
 ) -> None:
     candles = data.get("candlesticks") or []
     if not candles:
         return
-    last_ts = (candles[-1].get("start_time_utc") or "")[:10]
+    last_candle = candles[-1]
+    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
     if not last_ts:
         return
     try:
         last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
-        age_days = (datetime.now(timezone.utc).date() - last_date).days
+        today = datetime.now(timezone.utc).date()
+        age_days = count_business_days(last_date, today)
         if age_days > error_age_days:
             logger.error(
-                f"[STALE-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Tage alt > {error_age_days} Tage)!"
+                f"[STALE-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {error_age_days})!"
             )
         elif age_days > warn_age_days:
             logger.warning(
-                f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Tage alt > {warn_age_days} Tag)"
+                f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {warn_age_days})"
             )
     except ValueError:
         pass

@@ -18,6 +18,22 @@ from common.broker_utils import (
 
 WATCHLIST = sys.argv[1] if len(sys.argv) > 1 else "watchlist.txt"
 OUT_JSON = get_output_json_path(__file__)
+STALE_WARN_AGE_DAYS = 1  # Ab > 1 Tag gilt die Kerze als veraltet (stale)
+
+
+def is_candles_stale(candles, warn_age_days=STALE_WARN_AGE_DAYS):
+    if not candles:
+        return True, -1
+    last_candle = candles[-1]
+    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
+    if not last_ts:
+        return True, -1
+    try:
+        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
+        age_days = (datetime.now(timezone.utc).date() - last_date).days
+        return age_days > warn_age_days, age_days
+    except ValueError:
+        return True, -1
 
 
 def get_vols(ticker):
@@ -46,6 +62,10 @@ def get_macro(isin):
         return None
     wcs = d.get("candlesticks", [])
     if len(wcs) < 40:
+        return None
+    stale, age_days = is_candles_stale(wcs)
+    if stale:
+        logger.warning(f"[SKIP-MACRO] {isin} (one_year): Kerzen veraltet ({age_days} Tage alt) – überspringe Macro-Berechnung.")
         return None
     wc, wh = np.array([float(x["close"]) for x in wcs]), np.array([float(x["high"]) for x in wcs])
     s200, h52, curr = float(np.mean(wc[-40:])), float(np.max(wh)), float(wc[-1])
@@ -102,19 +122,34 @@ def trend_setup(app, curr, s50, s50_rising, atr, h, l, macro, r_now):
 
     return None
 
-
-def analyze(isin, name, candles):
+def analyze(isin, name, candles, is_stale=False):
     if len(candles) < 50:
         return None, None, None, False
+    c = np.array([float(x["close"]) for x in candles])
+    asset, curr = (f"{isin} ({name})" if name else isin), float(c[-1])
+
+    rsi = calc_rsi(c)
+    r_now = float(rsi[-1])
+    rsi_hit = (
+        {
+            "asset": asset,
+            "rsi": round(r_now, 1),
+            "state": "WEAK (<32)" if r_now < 32 else "STRONG (>68)",
+            "close": round(curr, 2),
+            "is_stale": is_stale,
+        }
+        if (r_now < 32 or r_now > 68)
+        else None
+    )
+
+    if is_stale:
+        return None, rsi_hit, None, False
+
     o = np.array([float(x["open"]) for x in candles])
     h = np.array([float(x["high"]) for x in candles])
     l = np.array([float(x["low"]) for x in candles])
-    c = np.array([float(x["close"]) for x in candles])
-    dates, asset, curr = [x["start_time_utc"][:10] for x in candles], (f"{isin} ({name})" if name else isin), float(c[-1])
+    dates = [x["start_time_utc"][:10] for x in candles]
     atr = float(np.mean(np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(l[1:] - c[:-1])))[-14:]))
-    rsi = calc_rsi(c)
-    r_now = float(rsi[-1])
-    rsi_hit = {"asset": asset, "rsi": round(r_now, 1), "state": "WEAK (<32)" if r_now < 32 else "STRONG (>68)", "close": round(curr, 2)} if (r_now < 32 or r_now > 68) else None
 
     vmap_cache = None
 
@@ -279,18 +314,24 @@ def main():
         d = get_candlesticks_cached(isin, "three_months")
         if not d:
             continue
-        m, r, t, dropped = analyze(isin, name, d.get("candlesticks", []))
+        candles = d.get("candlesticks", [])
+        stale, age_days = is_candles_stale(candles)
+        if stale:
+            logger.warning(f"  -> [STALE: {age_days}d] Berechne nur RSI (Trend/Pattern übersprungen).")
+
+        m, r, t, dropped = analyze(isin, name, candles, is_stale=stale)
         if m:
             pats.append(m)
             logger.info(f"  -> [PATTERN] {m['dir']} Score={m['score']} CRV={m['crv']} ({m['status']})")
         if r:
             rsis.append(r)
-            logger.info(f"  -> [RSI] {r['state']} RSI={r['rsi']} @ {r['close']}")
+            stale_tag = " [STALE]" if stale else ""
+            logger.info(f"  -> [RSI] {r['state']} RSI={r['rsi']} @ {r['close']}{stale_tag}")
         if t:
             trends.append(t)
             stxt = f" | {t['trade_setup']['dir']} Entry={t['trade_setup']['entry']} SL={t['trade_setup']['sl']} TP={t['trade_setup']['tp']} (CRV {t['trade_setup']['crv']} | RVOL {t['trade_setup'].get('rvol')})" if t['trade_setup'] else ""
             logger.info(f"  -> [TREND] {t['approach']} | SMA50:{t['dist_sma50_pct']:+.1f}% (Slope:{t['sma50_slope_pct']:+.2f}%){stxt}")
-        if not m and not r and not t and not dropped:
+        if not m and not r and not t and not dropped and not stale:
             logger.info("  -> [INFO] Unauffaellig.")
 
     pats.sort(key=lambda x: x["score"], reverse=True)

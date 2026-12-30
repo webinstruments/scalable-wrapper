@@ -1,28 +1,4 @@
-# ==============================================================================
-# SUMMARY: Bereinigt alte Alerts und erstellt dynamische 1.8*ATR(14) Price-Alerts.
-#
-# REGELN & LOGIK:
-# 1. Alert-Abstand (1.8 * ATR(14)):
-#    - Aktien (STOCK): geklemmt auf min. 4.5% und max. 8.5%
-#    - Index-ETFs (IE00B53SZB19 NASDAQ100, FR0007052782 CAC40, LU0274211480 DAX):
-#      geklemmt auf min. 2.0% und max. 3.0%
-#    - Sonstige ETFs / ETCs / ETNs (z. B. Rohstoffe): stur 1.8 * ATR ohne Deckelung
-#    - Fallback ohne ATR: 4.5% (Stocks/Sonstige) bzw. 2.0% (Index-ETFs)
-#
-# 2. Dynamische Basispreis-Nachführung (Rauschfilter):
-#    - Bis 0.8 * ATR Abweichung zum Vortag: prev_close bleibt fix
-#    - Zwischen 0.8 * ATR und 1.5 * ATR: stufenloser Trailing-Anker (mid +/- 0.8 * ATR)
-#    - Ab 1.5 * ATR Abweichung: harter Wechsel komplett auf aktuellen Live-Kurs (mid)
-#
-# 3. Extra-Rebound-Alert:
-#    - Bei Intraday-Verlust <= -3.0% wird zusätzlich ein +2.5% Alert gesetzt.
-#
-# 4. Zielpreis-Formatierung (immer exakt 3 Nachkommastellen):
-#    - Mehr als 3 Nachkommastellen (> 3): auf 3 Nachkommastellen runden
-#    - Weniger als 3 Nachkommastellen (< 3): +0.001 addieren
-# ==============================================================================
-
-from datetime import date
+from datetime import date, datetime, timezone
 import sys
 from typing import Any, Dict, List, Tuple
 
@@ -42,7 +18,7 @@ from common.broker_utils import (
     save_json,
 )
 
-DEFAULT_ALERT_PERCENTAGE = 0.045    # +/- 4.5% Fallback ohne ATR
+DEFAULT_ALERT_PERCENTAGE = 0.045    # +/- 4.5% Fallback ohne ATR / bei STALE-Candles
 STOCK_MIN_ALERT_PCT = 0.045         # Min 4.5% fuer STOCK
 STOCK_MAX_ALERT_PCT = 0.085         # Max 8.5% fuer STOCK
 
@@ -56,6 +32,8 @@ ATR_HARD_SWITCH_MULT = 1.5          # Ab 1.5 * ATR harter Wechsel komplett auf a
 
 INTRADAY_THRESHOLD = 0.03           # <= -3.0% fuer Extra-Rebound Alert
 DIP_REBOUND_PERCENTAGE = 0.025      # +2.5% Extra-Alert bei Dip <= -3.0%
+
+STALE_WARN_AGE_DAYS = 1             # Ab > 1 Tag gilt die Kerze als stale (Warnung & Error)
 
 OUTPUT_JSON_PATH = get_output_json_path(__file__)
 
@@ -71,15 +49,25 @@ INDEX_ETF_ISINS = {
 EXTRA_ISINS: List[str] = list(INDEX_ETF_ISINS)
 
 
+def is_candle_stale(last_candle: Dict[str, Any], warn_age_days: int = STALE_WARN_AGE_DAYS) -> Tuple[bool, int]:
+    last_ts = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
+    if not last_ts:
+        return True, -1
+    try:
+        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
+        age_days = (datetime.now(timezone.utc).date() - last_date).days
+        return age_days > warn_age_days, age_days
+    except ValueError:
+        return True, -1
+
+
 def format_target_price(raw_price: float) -> float:
-    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
     cleaned = round(raw_price, 6)
     s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
     decimals = len(s.split(".")[1]) if "." in s else 0
 
     if decimals > 3:
         res = round(cleaned, 3)
-        # Falls durch das Runden (z. B. 10.1299 -> 10.13) weniger als 3 Stellen entstehen
         s_res = f"{res:.6f}".rstrip("0").rstrip(".")
         dec_res = len(s_res.split(".")[1]) if "." in s_res else 0
         return round(res + 0.001, 3) if dec_res < 3 else res
@@ -148,7 +136,6 @@ def cleanup_price_alerts() -> None:
         if rem_raw and parse_res(rem_raw).get("removed"):
             logger.info("  -> Entfernt.")
 
-
 def process_watchlist_interleaved(dry_run: bool = False) -> None:
     logger.info(f"=== Schritt 2: Portfolio-Groups, Watchlist & Holdings abrufen ({WATCHLIST_PORTFOLIO_ID}) ===")
     watchlist_meta = collect_all_watchlist_isins(
@@ -184,8 +171,9 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
             continue
 
         last_candle = candles[-1]
-        candle_date = (last_candle.get("start_time_utc") or "")[:10]
+        candle_date = (last_candle.get("end_time_utc") or last_candle.get("start_time_utc") or "")[:10]
         candle_close = float(last_candle["close"])
+        stale_candles, age_days = is_candle_stale(last_candle)
 
         q = live_quotes.get(isin)
         q_date = (q.get("timestamp_utc") or "")[:10] if q else ""
@@ -203,85 +191,107 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         is_stock = (sec_type == "STOCK")
         is_index_etf = (isin in INDEX_ETF_ISINS)
 
-        atr_candles = candles[:-1] if (candle_date == today_str and len(candles) > 2) else candles
-        atr_14d = calc_daily_atr(atr_candles, period=14)
+        if stale_candles:
+            atr_14d = 0.0
+            prev_close = None
+            perf = None
+            has_extra_dip_alert = False
 
-        has_newer_quote = (
-            q_mid is not None
-            and q_date != ""
-            and (q_date > candle_date or (q_date == today_str and q_date >= candle_date))
-        )
-
-        if has_newer_quote:
-            curr = q_curr
-            perf_date = q_date
-            mid = q_mid
-            if candle_date < q_date:
-                prev_close = candle_close
-            elif len(candles) >= 2:
-                prev_close = float(candles[-2]["close"])
+            if q_mid is not None:
+                curr = q_curr
+                mid = q_mid
+                perf_date = q_date or candle_date
+                base_price = mid
+                base_label = f"aktueller_kurs_stale (Kerze {candle_date}, {age_days}d alt)"
             else:
-                prev_close = None
+                mid = candle_close
+                perf_date = candle_date
+                base_price = mid
+                base_label = f"kerzen_kurs_stale ({candle_date}, {age_days}d alt, kein Live-Quote)"
 
-            if prev_close is not None and prev_close != 0:
+            perf_display = f"n/a [STALE: {age_days}d]"
+            prev_display = "n/a"
+            alert_pct = INDEX_ETF_MIN_ALERT_PCT if is_index_etf else DEFAULT_ALERT_PERCENTAGE
+        else:
+            atr_candles = candles[:-1] if (candle_date == today_str and len(candles) > 2) else candles
+            atr_14d = calc_daily_atr(atr_candles, period=14)
+
+            has_newer_quote = (
+                q_mid is not None
+                and q_date != ""
+                and (q_date > candle_date or (q_date == today_str and q_date >= candle_date))
+            )
+
+            if has_newer_quote:
+                curr = q_curr
+                perf_date = q_date
+                mid = q_mid
+                if candle_date < q_date:
+                    prev_close = candle_close
+                elif len(candles) >= 2:
+                    prev_close = float(candles[-2]["close"])
+                else:
+                    prev_close = None
+
+                if prev_close is not None and prev_close != 0:
+                    perf = (mid - prev_close) / prev_close
+                    base_price, base_label = calc_dynamic_base(mid, prev_close, atr_14d)
+                    if base_label != "vortagesschluss":
+                        base_label += "_live"
+                    has_extra_dip_alert = perf <= -INTRADAY_THRESHOLD
+                    perf_display = f"{perf*100:+.2f}% [LIVE]"
+                    prev_display = f"{prev_close:.4f} {curr}"
+                else:
+                    prev_close = None
+                    perf = None
+                    base_price = mid
+                    base_label = f"live_mid_price ({perf_date})"
+                    has_extra_dip_alert = False
+                    perf_display = f"n/a [LIVE] (Datum: {perf_date})"
+                    prev_display = "n/a"
+            elif candle_date == today_str and len(candles) >= 2:
+                perf_date = candle_date
+                mid = candle_close
+                prev_close = float(candles[-2]["close"])
+                if prev_close == 0:
+                    logger.warning(f"[{idx}/{total}] {isin} | {name}: Ungültiger Vortagesschluss (0).")
+                    continue
+
                 perf = (mid - prev_close) / prev_close
                 base_price, base_label = calc_dynamic_base(mid, prev_close, atr_14d)
-                if base_label != "vortagesschluss":
-                    base_label += "_live"
                 has_extra_dip_alert = perf <= -INTRADAY_THRESHOLD
-                perf_display = f"{perf*100:+.2f}% [LIVE]"
+                perf_display = f"{perf*100:+.2f}%"
                 prev_display = f"{prev_close:.4f} {curr}"
             else:
+                perf_date = candle_date
+                mid = candle_close
                 prev_close = None
                 perf = None
                 base_price = mid
-                base_label = f"live_mid_price ({perf_date})"
+                q_info = f", Quote: {q_date} @ {q_mid}" if q_date else ", kein Quote"
+                base_label = f"mid_price_alt ({perf_date or 'kein Datum'}{q_info})"
                 has_extra_dip_alert = False
-                perf_display = f"n/a [LIVE] (Datum: {perf_date})"
+                perf_display = f"n/a (Datum: {perf_date})"
                 prev_display = "n/a"
-        elif candle_date == today_str and len(candles) >= 2:
-            perf_date = candle_date
-            mid = candle_close
-            prev_close = float(candles[-2]["close"])
-            if prev_close == 0:
-                logger.warning(f"[{idx}/{total}] {isin} | {name}: Ungültiger Vortagesschluss (0).")
-                continue
 
-            perf = (mid - prev_close) / prev_close
-            base_price, base_label = calc_dynamic_base(mid, prev_close, atr_14d)
-            has_extra_dip_alert = perf <= -INTRADAY_THRESHOLD
-            perf_display = f"{perf*100:+.2f}%"
-            prev_display = f"{prev_close:.4f} {curr}"
-        else:
-            perf_date = candle_date
-            mid = candle_close
-            prev_close = None
-            perf = None
-            base_price = mid
-            q_info = f", Quote: {q_date} @ {q_mid}" if q_date else ", kein Quote"
-            base_label = f"mid_price_alt ({perf_date or 'kein Datum'}{q_info})"
-            has_extra_dip_alert = False
-            perf_display = f"n/a (Datum: {perf_date})"
-            prev_display = "n/a"
-
-        if atr_14d > 0 and base_price > 0:
-            atr_mult = EU_STOCK_ATR_MULTIPLIER if (is_stock and is_eu_group) else ATR_ALERT_MULTIPLIER
-            raw_alert_pct = (atr_mult * atr_14d) / base_price
-            if is_index_etf:
-                alert_pct = max(INDEX_ETF_MIN_ALERT_PCT, min(INDEX_ETF_MAX_ALERT_PCT, raw_alert_pct))
-            elif is_stock:
-                alert_pct = max(STOCK_MIN_ALERT_PCT, min(STOCK_MAX_ALERT_PCT, raw_alert_pct))
+            if atr_14d > 0 and base_price > 0:
+                atr_mult = EU_STOCK_ATR_MULTIPLIER if (is_stock and is_eu_group) else ATR_ALERT_MULTIPLIER
+                raw_alert_pct = (atr_mult * atr_14d) / base_price
+                if is_index_etf:
+                    alert_pct = max(INDEX_ETF_MIN_ALERT_PCT, min(INDEX_ETF_MAX_ALERT_PCT, raw_alert_pct))
+                elif is_stock:
+                    alert_pct = max(STOCK_MIN_ALERT_PCT, min(STOCK_MAX_ALERT_PCT, raw_alert_pct))
+                else:
+                    alert_pct = raw_alert_pct
+                logger.debug(
+                    f"[ATR-CALC] {isin} ({name}): group='{group_name}', sec_type={sec_type}, "
+                    f"mult={atr_mult}x, raw={raw_alert_pct*100:.2f}%, final={alert_pct*100:.2f}%"
+                )
             else:
-                alert_pct = raw_alert_pct
-            logger.debug(
-                f"[ATR-CALC] {isin} ({name}): group='{group_name}', sec_type={sec_type}, "
-                f"mult={atr_mult}x, raw={raw_alert_pct*100:.2f}%, final={alert_pct*100:.2f}%"
-            )
-        else:
-            if is_index_etf:
-                alert_pct = INDEX_ETF_MIN_ALERT_PCT
-            else:
-                alert_pct = DEFAULT_ALERT_PERCENTAGE
+                if is_index_etf:
+                    alert_pct = INDEX_ETF_MIN_ALERT_PCT
+                else:
+                    alert_pct = DEFAULT_ALERT_PERCENTAGE
 
         alert_pct = round(alert_pct, 6)
         offsets = [alert_pct, -alert_pct]
