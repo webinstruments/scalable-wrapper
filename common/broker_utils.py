@@ -65,19 +65,19 @@ def count_significant_decimals(price_val: Any) -> int:
     return len(s.split(".")[1]) if "." in s else 0
 
 
-def format_target_price(raw_price: float) -> float:
+def format_target_price(raw_price: float, target_decimals: int = 3) -> float:
     # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
     cleaned = round(raw_price, 6)
     decimals = count_significant_decimals(cleaned)
+    step = 10 ** (-target_decimals)
 
-    if decimals > 3:
-        res = round(cleaned, 3)
-        # Falls durch das Runden (z. B. 10.1299 -> 10.13) weniger als 3 Stellen entstehen
+    if decimals > target_decimals:
+        res = round(cleaned, target_decimals)
         dec_res = count_significant_decimals(res)
-        return round(res + 0.001, 3) if dec_res < 3 else res
-    elif decimals < 3:
-        return round(cleaned + 0.001, 3)
-    return round(cleaned, 3)
+        return round(res + step, target_decimals) if dec_res < target_decimals else res
+    elif decimals < target_decimals:
+        return round(cleaned + step, target_decimals)
+    return round(cleaned, target_decimals)
 
 
 def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
@@ -421,9 +421,10 @@ def add_price_alert(
     target_price: float,
     portfolio_id: str = BROKER3_PORTFOLIO_ID,
     retry_on_error: bool = False,
+    decimals: int = 3,
 ) -> Tuple[Optional[str], str, str, float]:
-    formatted_price = format_target_price(target_price)
-    price_str = f"{formatted_price:.3f}"
+    formatted_price = format_target_price(target_price, target_decimals=decimals)
+    price_str = f"{formatted_price:.{decimals}f}"
     raw = run_cli(
         [
             "sc", "broker", "price-alerts", "add",
