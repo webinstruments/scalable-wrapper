@@ -6,8 +6,15 @@ termux-wake-lock
 cleanup() {
     termux-wake-unlock || true
 }
+
+abort() {
+    trap - INT TERM
+    kill 0
+    exit 130
+}
+
 trap cleanup EXIT
-trap 'echo -e "\n[ABBRUCH] Beende alle Prozesse..."; kill 0; exit 130' INT TERM
+trap abort INT TERM
 
 RES_DIR="sresults"
 
@@ -44,15 +51,13 @@ python3 price_alerts.py 1 &
 PID_CLEAN=$!
 
 # 2. Technicals & Earnings laufen parallel zum Cleanup
-run_step "technicals"     "technicals.py"      "send_technicals.py"      "double top leer" "keine double tops!"
-run_step "earnings today" "earnings_alerts.py" "send_earnings_alerts.py" "earnings leer"   "keine earnings heute"
-run_step "market movers" "market_movers.py" "send_market_movers.py" "market movers leer"   "keine market movers"
+run_step "technicals"     "technicals.py"      "send_technicals.py"      "double top leer"    "keine double tops!"
+run_step "earnings today" "earnings_alerts.py" "send_earnings_alerts.py" "earnings leer"      "keine earnings heute"
+run_step "market movers"  "market_movers.py"   "send_market_movers.py"   "market movers leer" "keine market movers"
 
 # 3. Warten bis Cleanup fertig ist, dann reguläre Price Alerts ausführen
 echo "Warte auf Abschluss von price_alerts.py 1..."
 wait "$PID_CLEAN"
+run_step "setup alerts"   "price_alerts.py"    "send_price_alerts.py"    "watchlist leer"     "keine price alerts!"
 
-run_step "setup alerts"   "price_alerts.py"    "send_price_alerts.py"    "watchlist leer"  "keine price alerts!"
-
-cat slogs/sc_broker_error.log
-
+cat slogs/sc_broker_error.log 2>/dev/null || true
