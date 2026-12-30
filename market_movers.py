@@ -7,7 +7,7 @@ from loguru import logger
 
 from common.broker_utils import (
     CACHE_DIR,
-    WATCHLIST_PORTFOLIO_ID,
+    BROKER1_PORTFOLIO_ID,
     collect_all_watchlist_isins,
     get_candlesticks_cached,
     get_output_json_path,
@@ -40,9 +40,9 @@ def load_assets() -> Dict[str, str]:
         logger.info(f"{len(assets)} Assets aus '{p}' geladen (inkl. {BENCHMARK_NAME}).")
         return assets
 
-    logger.info(f"Lade Watchlist & Holdings ({WATCHLIST_PORTFOLIO_ID})...")
+    logger.info(f"Lade Watchlist & Holdings ({BROKER1_PORTFOLIO_ID})...")
     assets = collect_all_watchlist_isins(
-        portfolio_id=WATCHLIST_PORTFOLIO_ID,
+        portfolio_id=BROKER1_PORTFOLIO_ID,
         extra_isins=[BENCHMARK_ISIN],
         retry_on_error=True,
     )

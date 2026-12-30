@@ -1,8 +1,13 @@
 # ==============================================================================
-# SUMMARY: Bereinigt alte Alerts und erstellt dynamische 1.8*ATR(14) Price-Alerts.
+# SUMMARY: Bereinigt alte Alerts (>= 3 Nachkommastellen) auf Broker 1, 2 & 3 und
+#          erstellt dynamische 1.8*ATR(14) Price-Alerts verteilt auf alle 3 Broker.
 #
 # REGELN & LOGIK:
-# 1. Alert-Abstand (1.8 * ATR(14) bzw. 1.2 * ATR(14) fuer EU-Stocks):
+# 1. Alert-Bereinigung (Cleanup):
+#    - Loescht auf Broker 1, 2 & 3 nur Alerts mit >= 3 echten Nachkommastellen
+#      (nach Entfernen nachgestellter Nullen, z.B. 1.600000 = 1 Stelle -> behalten).
+#
+# 2. Alert-Abstand (1.8 * ATR(14) bzw. 1.2 * ATR(14) fuer EU-Stocks):
 #    - Aktien (STOCK): geklemmt auf min. 4.5% und max. 8.5%
 #      (fuer Portfolio-Groups mit Praefix 'eu' wird 1.2 * ATR(14) verwendet)
 #    - Index-ETFs (IE00B53SZB19 NASDAQ100, FR0007052782 CAC40, LU0274211480 DAX):
@@ -10,16 +15,16 @@
 #    - Sonstige ETFs / ETCs / ETNs (z. B. Rohstoffe): stur 1.8 * ATR ohne Deckelung
 #    - Fallback ohne ATR / bei STALE-Candles: 4.5% (Stocks/Sonstige) bzw. 2.0% (Index-ETFs)
 #
-# 2. Dynamische Basispreis-Nachführung (Rauschfilter):
+# 3. Dynamische Basispreis-Nachführung (Rauschfilter):
 #    - Bis 0.8 * ATR Abweichung zum Vortag: prev_close bleibt fix
 #    - Zwischen 0.8 * ATR und 1.5 * ATR: stufenloser Trailing-Anker (mid +/- 0.8 * ATR)
 #    - Ab 1.5 * ATR Abweichung: harter Wechsel komplett auf aktuellen Live-Kurs (mid)
 #    - Bei STALE-Candles (> 1 Handelstag alt): aktueller Preis (mid) als Basis, keine Vortagesdifferenz
 #
-# 3. Extra-Rebound-Alert:
+# 4. Extra-Rebound-Alert:
 #    - Bei Intraday-Verlust <= -3.0% wird zusätzlich ein +2.5% Alert gesetzt.
 #
-# 4. Zielpreis-Formatierung (immer exakt 3 Nachkommastellen):
+# 5. Zielpreis-Formatierung (immer exakt 3 Nachkommastellen):
 #    - Mehr als 3 Nachkommastellen (> 3): auf 3 Nachkommastellen runden
 #    - Weniger als 3 Nachkommastellen (< 3): +0.001 addieren
 # ==============================================================================
@@ -31,9 +36,10 @@ from typing import Any, Dict, List, Tuple
 from loguru import logger
 
 from common.broker_utils import (
-    ALERTS_PORTFOLIO_ID,
+    BROKER1_PORTFOLIO_ID,
+    BROKER2_PORTFOLIO_ID,
+    BROKER3_PORTFOLIO_ID,
     CACHE_DIR,
-    WATCHLIST_PORTFOLIO_ID,
     add_price_alert,
     collect_all_watchlist_isins,
     get_candlesticks_cached,
@@ -43,6 +49,12 @@ from common.broker_utils import (
     run_cli,
     save_json,
 )
+
+ALERT_PORTFOLIO_IDS: List[str] = [
+    BROKER1_PORTFOLIO_ID,
+    BROKER2_PORTFOLIO_ID,
+    BROKER3_PORTFOLIO_ID,
+]
 
 DEFAULT_ALERT_PERCENTAGE = 0.045    # +/- 4.5% Fallback ohne ATR / bei STALE-Candles
 STOCK_MIN_ALERT_PCT = 0.045         # Min 4.5% fuer STOCK
@@ -72,23 +84,27 @@ INDEX_ETF_ISINS = {
 
 EXTRA_ISINS: List[str] = list(INDEX_ETF_ISINS)
 
+def count_significant_decimals(price_val: Any) -> int:
+    if price_val is None:
+        return 0
+    try:
+        cleaned = round(float(price_val), 6)
+    except (ValueError, TypeError):
+        return 0
+    s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
+    return len(s.split(".")[1]) if "." in s else 0
 
 def format_target_price(raw_price: float) -> float:
-    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
     cleaned = round(raw_price, 6)
-    s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
-    decimals = len(s.split(".")[1]) if "." in s else 0
+    decimals = count_significant_decimals(cleaned)
 
     if decimals > 3:
         res = round(cleaned, 3)
-        # Falls durch das Runden (z. B. 10.1299 -> 10.13) weniger als 3 Stellen entstehen
-        s_res = f"{res:.6f}".rstrip("0").rstrip(".")
-        dec_res = len(s_res.split(".")[1]) if "." in s_res else 0
+        dec_res = count_significant_decimals(res)
         return round(res + 0.001, 3) if dec_res < 3 else res
     elif decimals < 3:
         return round(cleaned + 0.001, 3)
     return round(cleaned, 3)
-
 
 def calc_daily_atr(candles: List[Dict[str, Any]], period: int = 14) -> float:
     if len(candles) < 2:
@@ -102,7 +118,6 @@ def calc_daily_atr(candles: List[Dict[str, Any]], period: int = 14) -> float:
         trs.append(tr)
     recent = trs[-period:] if len(trs) >= period else trs
     return sum(recent) / len(recent) if recent else 0.0
-
 
 def calc_dynamic_base(mid: float, prev_close: float, atr_14d: float) -> Tuple[float, str]:
     diff = mid - prev_close
@@ -125,36 +140,46 @@ def calc_dynamic_base(mid: float, prev_close: float, atr_14d: float) -> Tuple[fl
         return mid, "aktueller_kurs"
     return prev_close, "vortagesschluss"
 
-
 def cleanup_price_alerts() -> None:
-    logger.info(f"=== Schritt 1: Alerts bereinigen ({ALERTS_PORTFOLIO_ID}) ===")
-    raw = run_cli(["sc", "broker", "price-alerts", "--portfolio-id", ALERTS_PORTFOLIO_ID], retry_on_error=True)
-    if not raw:
-        return
-
-    items = parse_res(raw).get("items", [])
-    logger.info(f"Gefundene Alerts: {len(items)}")
-
-    for idx, item in enumerate(items, 1):
-        aid = item.get("alert_id")
-        if not aid:
+    logger.info("=== Schritt 1: Alerts bereinigen (>= 3 Nachkommastellen auf Broker 1, 2 & 3) ===")
+    for b_idx, pid in enumerate(ALERT_PORTFOLIO_IDS, start=1):
+        logger.info(f"--- Bereinige Broker {b_idx} ({pid}) ---")
+        raw = run_cli(["sc", "broker", "price-alerts", "--portfolio-id", pid], retry_on_error=True)
+        if not raw:
             continue
-        logger.info(f"[{idx}/{len(items)}] Entferne {aid} ({item.get('name', '?')} / {item.get('isin', '?')})...")
-        rem_raw = run_cli(
-            [
-                "sc", "broker", "price-alerts", "remove",
-                "--alert-id", aid, "--portfolio-id", ALERTS_PORTFOLIO_ID,
-            ],
-            retry_on_error=True,
-        )
-        if rem_raw and parse_res(rem_raw).get("removed"):
-            logger.info("  -> Entfernt.")
 
+        items = parse_res(raw).get("items", [])
+        logger.info(f"Gefundene Alerts auf Broker {b_idx}: {len(items)}")
+
+        for idx, item in enumerate(items, 1):
+            aid = item.get("alert_id")
+            if not aid:
+                continue
+            price_val = item.get("price")
+            sig_dec = count_significant_decimals(price_val)
+            if sig_dec < 3:
+                logger.info(
+                    f"[{idx}/{len(items)}] Behalte {aid} ({item.get('name', '?')} @ {price_val} -> {sig_dec} Nachkommastellen)"
+                )
+                continue
+
+            logger.info(
+                f"[{idx}/{len(items)}] Entferne {aid} ({item.get('name', '?')} / {item.get('isin', '?')} @ {price_val} -> {sig_dec} Nachkommastellen)..."
+            )
+            rem_raw = run_cli(
+                [
+                    "sc", "broker", "price-alerts", "remove",
+                    "--alert-id", aid, "--portfolio-id", pid,
+                ],
+                retry_on_error=True,
+            )
+            if rem_raw and parse_res(rem_raw).get("removed"):
+                logger.info("  -> Entfernt.")
 
 def process_watchlist_interleaved(dry_run: bool = False) -> None:
-    logger.info(f"=== Schritt 2: Portfolio-Groups, Watchlist & Holdings abrufen ({WATCHLIST_PORTFOLIO_ID}) ===")
+    logger.info(f"=== Schritt 2: Portfolio-Groups, Watchlist & Holdings abrufen ({BROKER1_PORTFOLIO_ID}) ===")
     watchlist_meta = collect_all_watchlist_isins(
-        portfolio_id=WATCHLIST_PORTFOLIO_ID,
+        portfolio_id=BROKER1_PORTFOLIO_ID,
         excluded_security_types=EXCLUDED_SECURITY_TYPES,
         excluded_isin_prefixes=EXCLUDED_ISIN_PREFIXES,
         extra_isins=EXTRA_ISINS,
@@ -168,8 +193,11 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
     live_quotes = get_live_quotes(list(watchlist_meta.keys()), batch_size=100, retry_on_error=True)
     logger.info(f"Erhaltene Live-Quotes: {len(live_quotes)}/{total}")
 
-    logger.info(f"=== Schritt 3: Candlesticks abrufen (Cache: {CACHE_DIR}/sw3_*) & ATR-Alerts anlegen (Heute: {today_str}) ===")
+    logger.info(
+        f"=== Schritt 3: Candlesticks abrufen (Cache: {CACHE_DIR}/sw3_*) & ATR-Alerts verteilt auf Broker 1, 2 & 3 anlegen (Heute: {today_str}) ==="
+    )
     results: List[Dict[str, Any]] = []
+    placed_assets_count = 0
 
     for idx, (isin, info) in enumerate(watchlist_meta.items(), 1):
         name = info.get("name", "Unbekannt")
@@ -208,7 +236,6 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         is_index_etf = (isin in INDEX_ETF_ISINS)
 
         if stale_candles:
-            # Bei Stale-Candles (Warnung oder Error): aktueller Kurs als Basis, 4.5% (bzw. 2.0% Index-ETF), keine Vortagesdifferenz
             atr_14d = 0.0
             prev_close = None
             perf = None
@@ -292,7 +319,6 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
                 prev_display = "n/a"
 
             if atr_14d > 0 and base_price > 0:
-                # 1.2 * ATR(14) fuer Aktien in Portfolio-Groups mit Praefix 'eu', sonst 1.8 * ATR(14)
                 atr_mult = EU_STOCK_ATR_MULTIPLIER if (is_stock and is_eu_group) else ATR_ALERT_MULTIPLIER
                 raw_alert_pct = (atr_mult * atr_14d) / base_price
                 if is_index_etf:
@@ -317,11 +343,17 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         if has_extra_dip_alert and DIP_REBOUND_PERCENTAGE not in offsets:
             offsets.append(DIP_REBOUND_PERCENTAGE)
 
+        # Pro Aktie zuweisen: alle Alerts einer Aktie (+, -, Extra-Rebound) landen im selben Broker (Broker 1, 2 oder 3)
+        broker_slot = placed_assets_count % len(ALERT_PORTFOLIO_IDS)
+        placed_assets_count += 1
+        target_portfolio_id = ALERT_PORTFOLIO_IDS[broker_slot]
+        broker_label = f"Broker {broker_slot + 1}"
+
         targets: List[Dict[str, Any]] = []
         type_tag = "INDEX_ETF" if is_index_etf else ("EU_STOCK" if (is_stock and is_eu_group) else (sec_type if sec_type else "UNKNOWN"))
 
         logger.info(
-            f"[{idx}/{total}] {isin} | {name} [{type_tag}]: Aktuell={mid:.4f} {curr} ({perf_date}) | "
+            f"[{idx}/{total}] {isin} | {name} [{type_tag} -> {broker_label}]: Aktuell={mid:.4f} {curr} ({perf_date}) | "
             f"Intraday={perf_display} | Vortag={prev_display} | ATR14={atr_14d:.4f} | "
             f"Basis={base_label} ({base_price:.4f}) | Alert=±{alert_pct*100:.2f}%"
         )
@@ -335,15 +367,21 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
             if dry_run:
                 direction = "UP" if offset > 0 else "DOWN"
                 aid = "DRY_RUN"
-                logger.info(f"  -> [DRY-RUN] {offset*100:+.2f}%{tag} ({direction}) @ {target_price:.3f} {curr}")
+                logger.info(
+                    f"  -> [DRY-RUN | {broker_label}] {offset*100:+.2f}%{tag} ({direction}) @ {target_price:.3f} {curr}"
+                )
             else:
                 add_raw, aid, direction = add_price_alert(
-                    isin, target_price, ALERTS_PORTFOLIO_ID, retry_on_error=True
+                    isin, target_price, target_portfolio_id, retry_on_error=True
                 )
                 if add_raw is not None:
-                    logger.info(f"  -> {offset*100:+.2f}%{tag} ({direction}) @ {target_price:.3f} {curr} | alert_id: {aid}")
+                    logger.info(
+                        f"  -> [{broker_label}] {offset*100:+.2f}%{tag} ({direction}) @ {target_price:.3f} {curr} | alert_id: {aid}"
+                    )
 
             targets.append({
+                "portfolio_id": target_portfolio_id,
+                "broker": broker_label,
                 "percentage": offset,
                 "target_price": target_price,
                 "is_extra_rebound": is_extra,
@@ -355,6 +393,8 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
             "isin": isin,
             "name": name,
             "security_type": type_tag,
+            "target_portfolio_id": target_portfolio_id,
+            "target_broker": broker_label,
             "currency": curr,
             "quote_performance_date": perf_date,
             "current_mid_price": round(mid, 4),
@@ -370,7 +410,6 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
 
     logger.info(f"Fertig! Ergebnisse in '{OUTPUT_JSON_PATH}' gespeichert.")
 
-
 def main() -> None:
     arg = sys.argv[1].strip().lower() if len(sys.argv) > 1 else ""
     dry_run = (arg == "dry")
@@ -385,7 +424,6 @@ def main() -> None:
         logger.info("Argument erkannt – beende nach dem Löschen der Alerts.")
         return
     process_watchlist_interleaved(dry_run=False)
-
 
 if __name__ == "__main__":
     main()

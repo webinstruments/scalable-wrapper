@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from loguru import logger
 
 from common.broker_utils import (
-    ALERTS_PORTFOLIO_ID,
-    WATCHLIST_PORTFOLIO_ID,
+    BROKER3_PORTFOLIO_ID,
+    BROKER1_PORTFOLIO_ID,
     add_price_alert,
     get_output_json_path,
     parse_res,
@@ -89,7 +89,7 @@ def main():
             "alerts": []
         }
 
-        raw_q = run_cli(["sc", "broker", "quote", "--portfolio-id", WATCHLIST_PORTFOLIO_ID, "--isin", isin])
+        raw_q = run_cli(["sc", "broker", "quote", "--portfolio-id", BROKER1_PORTFOLIO_ID, "--isin", isin])
         if raw_q:
             q = parse_res(raw_q)
             if q.get("name"):
@@ -104,7 +104,7 @@ def main():
 
                 for off in ALERT_OFFSETS:
                     tp = round(prev * (1 + off), 4)
-                    _, aid, direction = add_price_alert(isin, tp, ALERTS_PORTFOLIO_ID)
+                    _, aid, direction = add_price_alert(isin, tp, BROKER3_PORTFOLIO_ID)
                     logger.info(f"[ALERT] {off*100:+.1f}% ({direction}) @ {tp:.4f} {curr} | id: {aid}")
                     entry["alerts"].append({"offset": off, "target": tp, "alert_id": aid, "direction": direction})
                 with_alerts_count += 1

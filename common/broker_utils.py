@@ -17,12 +17,12 @@ def require_env(name: str) -> str:
     return val
 
 
-WATCHLIST_PORTFOLIO_ID = require_env("SCW_BROKER1")
+BROKER1_PORTFOLIO_ID = require_env("SCW_BROKER1")
 BROKER2_PORTFOLIO_ID = require_env("SCW_BROKER2")
-ALERTS_PORTFOLIO_ID = require_env("SCW_BROKER3")
-EXTRA_WATCHLIST_PORTFOLIO_IDS: Tuple[str, ...] = (
+BROKER3_PORTFOLIO_ID = require_env("SCW_BROKER3")
+EXTRA_BROKER1_PORTFOLIO_IDS: Tuple[str, ...] = (
     BROKER2_PORTFOLIO_ID,
-    ALERTS_PORTFOLIO_ID,
+    BROKER3_PORTFOLIO_ID,
 )
 
 RATE_LIMIT_WAIT = 20
@@ -77,8 +77,8 @@ def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
 
 
 def collect_all_watchlist_isins(
-    portfolio_id: str = WATCHLIST_PORTFOLIO_ID,
-    extra_watchlist_portfolio_ids: Optional[Tuple[str, ...]] = EXTRA_WATCHLIST_PORTFOLIO_IDS,
+    portfolio_id: str = BROKER1_PORTFOLIO_ID,
+    extra_watchlist_portfolio_ids: Optional[Tuple[str, ...]] = EXTRA_BROKER1_PORTFOLIO_IDS,
     excluded_security_types: Optional[Set[str]] = None,
     excluded_isin_prefixes: Optional[Tuple[str, ...]] = None,
     extra_isins: Optional[List[str]] = None,
@@ -392,7 +392,7 @@ def find_alert_by_price(items: List[Dict[str, Any]], target_price: float) -> Tup
 def add_price_alert(
     isin: str,
     target_price: float,
-    portfolio_id: str = ALERTS_PORTFOLIO_ID,
+    portfolio_id: str = BROKER3_PORTFOLIO_ID,
     retry_on_error: bool = False,
 ) -> Tuple[Optional[str], str, str]:
     price_str = f"{target_price:.4f}"
