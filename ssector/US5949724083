@@ -1,0 +1,9 @@
+{
+  "isin": "US5949724083",
+  "name": "Strategy A",
+  "ticker": "MSTR",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Software - Application",
+  "fetched_at": "2026-12-29T20:12:33.081863+00:00"
+}

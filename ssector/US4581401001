@@ -1,0 +1,9 @@
+{
+  "isin": "US4581401001",
+  "name": "Intel",
+  "ticker": "INTC",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Semiconductors",
+  "fetched_at": "2026-12-29T20:15:15.179580+00:00"
+}

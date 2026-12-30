@@ -1,0 +1,9 @@
+{
+  "isin": "US26441C2044",
+  "name": "Duke Energy",
+  "ticker": "DUK",
+  "exchange": "NYSE",
+  "sector": "Utilities",
+  "subsector": "Regulated Electric",
+  "fetched_at": "2026-12-29T20:15:42.417480+00:00"
+}

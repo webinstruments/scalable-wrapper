@@ -1,0 +1,9 @@
+{
+  "isin": "US91324P1021",
+  "name": "UnitedHealth",
+  "ticker": "UNH",
+  "exchange": "US",
+  "sector": "Healthcare",
+  "subsector": "Medical - Healthcare Plans",
+  "fetched_at": "2026-12-29T20:43:52.485616+00:00"
+}

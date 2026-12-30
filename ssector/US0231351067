@@ -1,0 +1,9 @@
+{
+  "isin": "US0231351067",
+  "name": "Amazon",
+  "ticker": "AMZN",
+  "exchange": "NASDAQ",
+  "sector": "Consumer Cyclical",
+  "subsector": "Specialty Retail",
+  "fetched_at": "2026-12-29T20:12:22.397990+00:00"
+}

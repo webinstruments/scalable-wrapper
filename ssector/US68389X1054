@@ -1,0 +1,9 @@
+{
+  "isin": "US68389X1054",
+  "name": "Oracle",
+  "ticker": "ORCL",
+  "exchange": "NYSE",
+  "sector": "Technology",
+  "subsector": "Software - Infrastructure",
+  "fetched_at": "2026-12-29T20:15:17.843189+00:00"
+}

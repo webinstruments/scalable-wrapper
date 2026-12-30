@@ -1,0 +1,9 @@
+{
+  "isin": "US30303M1027",
+  "name": "Meta A",
+  "ticker": "META",
+  "exchange": "NASDAQ",
+  "sector": "Communication Services",
+  "subsector": "Internet Content & Information",
+  "fetched_at": "2026-12-29T20:12:30.417839+00:00"
+}

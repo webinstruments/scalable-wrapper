@@ -1,0 +1,9 @@
+{
+  "isin": "US02376R1023",
+  "name": "American Airlines",
+  "ticker": "AAL",
+  "exchange": "NASDAQ",
+  "sector": "Industrials",
+  "subsector": "Airlines, Airports & Air Services",
+  "fetched_at": "2026-12-29T20:13:04.811603+00:00"
+}

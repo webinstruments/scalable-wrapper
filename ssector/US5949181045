@@ -1,0 +1,9 @@
+{
+  "isin": "US5949181045",
+  "name": "Microsoft",
+  "ticker": "MSFT",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Software - Infrastructure",
+  "fetched_at": "2026-12-29T20:15:15.973984+00:00"
+}

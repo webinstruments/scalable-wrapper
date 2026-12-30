@@ -1,0 +1,9 @@
+{
+  "isin": "DE000ZAL1111",
+  "name": "Zalando",
+  "ticker": "ZAL.DE",
+  "exchange": "OTC",
+  "sector": "Consumer Cyclical",
+  "subsector": "Specialty Retail",
+  "fetched_at": "2026-12-29T20:14:06.942024+00:00"
+}

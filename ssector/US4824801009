@@ -1,0 +1,9 @@
+{
+  "isin": "US4824801009",
+  "name": "KLA",
+  "ticker": "KLAC",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Semiconductors",
+  "fetched_at": "2026-12-29T20:12:04.997687+00:00"
+}

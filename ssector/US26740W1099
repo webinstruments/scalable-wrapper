@@ -1,0 +1,9 @@
+{
+  "isin": "US26740W1099",
+  "name": "D-Wave Quantum",
+  "ticker": "QBTS",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Computer Hardware",
+  "fetched_at": "2026-12-29T20:15:14.223090+00:00"
+}

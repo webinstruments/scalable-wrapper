@@ -1,0 +1,9 @@
+{
+  "isin": "US1491231015",
+  "name": "Caterpillar",
+  "ticker": "CAT",
+  "exchange": "NYSE",
+  "sector": "Industrials",
+  "subsector": "Agricultural - Machinery",
+  "fetched_at": "2026-12-29T20:12:46.083220+00:00"
+}

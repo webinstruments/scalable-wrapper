@@ -1,0 +1,9 @@
+{
+  "isin": "US0028241000",
+  "name": "Abbott Laboratories",
+  "ticker": "ABT",
+  "exchange": "NYSE",
+  "sector": "Healthcare",
+  "subsector": "Medical - Devices",
+  "fetched_at": "2026-12-29T20:13:11.040959+00:00"
+}

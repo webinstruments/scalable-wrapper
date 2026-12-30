@@ -1,0 +1,9 @@
+{
+  "isin": "US55354G1004",
+  "name": "MSCI",
+  "ticker": "MSCI",
+  "exchange": "NYSE",
+  "sector": "Financial Services",
+  "subsector": "Financial - Data & Stock Exchanges",
+  "fetched_at": "2026-12-29T20:13:48.719250+00:00"
+}

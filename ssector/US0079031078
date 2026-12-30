@@ -1,0 +1,9 @@
+{
+  "isin": "US0079031078",
+  "name": "AMD",
+  "ticker": "AMD",
+  "exchange": "NASDAQ",
+  "sector": "Technology",
+  "subsector": "Semiconductors",
+  "fetched_at": "2026-12-29T20:12:21.589562+00:00"
+}

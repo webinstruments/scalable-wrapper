@@ -1,0 +1,9 @@
+{
+  "isin": "US42824C1099",
+  "name": "Hewlett Packard Enterprise",
+  "ticker": "HPE",
+  "exchange": "NYSE",
+  "sector": "Technology",
+  "subsector": "Computer Hardware",
+  "fetched_at": "2026-12-29T20:12:50.587985+00:00"
+}

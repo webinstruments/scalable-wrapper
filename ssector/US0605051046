@@ -1,0 +1,9 @@
+{
+  "isin": "US0605051046",
+  "name": "Bank of America",
+  "ticker": "BAC",
+  "exchange": "NYSE",
+  "sector": "Financial Services",
+  "subsector": "Banks - Diversified",
+  "fetched_at": "2026-12-29T20:13:43.172761+00:00"
+}

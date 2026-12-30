@@ -1,0 +1,9 @@
+{
+  "isin": "US2546871060",
+  "name": "Walt Disney",
+  "ticker": "DIS",
+  "exchange": "NYSE",
+  "sector": "Communication Services",
+  "subsector": "Entertainment",
+  "fetched_at": "2026-12-29T20:15:41.561930+00:00"
+}

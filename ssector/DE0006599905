@@ -1,0 +1,9 @@
+{
+  "isin": "DE0006599905",
+  "name": "Merck",
+  "ticker": "MRK.DE",
+  "exchange": "GY",
+  "sector": "Healthcare",
+  "subsector": "Drug Manufacturers - Specialty & Generic",
+  "fetched_at": "2026-12-29T20:42:05.491581+00:00"
+}

@@ -1,0 +1,9 @@
+{
+  "isin": "DE0005933931",
+  "name": "iShares Core DAX (Acc)",
+  "ticker": "DAXEX.DE",
+  "exchange": "GR",
+  "sector": "Financial Services",
+  "subsector": "Asset Management",
+  "fetched_at": "2026-12-29T20:42:17.105382+00:00"
+}

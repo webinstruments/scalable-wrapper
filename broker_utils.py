@@ -1,0 +1,335 @@
+import json
+import os
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from log_config import logger
+from sector_utils import enrich_isins_with_sectors
+
+
+def require_env(name: str) -> str:
+    val = os.environ.get(name, "").strip()
+    if not val:
+        raise RuntimeError(f"Erforderliche Umgebungsvariable '{name}' ist nicht gesetzt oder leer.")
+    return val
+
+
+WATCHLIST_PORTFOLIO_ID = require_env("SCW_BROKER1")
+BROKER2_PORTFOLIO_ID = require_env("SCW_BROKER2")
+ALERTS_PORTFOLIO_ID = require_env("SCW_BROKER3")
+EXTRA_WATCHLIST_PORTFOLIO_IDS: Tuple[str, ...] = (
+    BROKER2_PORTFOLIO_ID,
+    ALERTS_PORTFOLIO_ID,
+)
+
+RATE_LIMIT_WAIT = 20
+ERROR_RETRY_WAIT = 10
+
+RESULTS_DIR = Path("sresults")
+CACHE_DIR = Path("scache")
+CACHE_TTL_SECONDS = 2 * 60 * 60  # 2 Stunden
+
+DEFAULT_EXCLUDED_SECURITY_TYPES: Set[str] = {"DERIVATIVE"}
+DEFAULT_EXCLUDED_ISIN_PREFIXES: Tuple[str, ...] = ("XS",)
+
+
+def get_output_json_path(script_file: str) -> Path:
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    return RESULTS_DIR / f"{Path(script_file).stem}.json"
+
+
+def save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def parse_res(raw: str) -> Dict[str, Any]:
+    d = json.loads(raw)
+    return d.get("data", d).get("result", {})
+
+
+def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
+    while True:
+        logger.debug(f"[CLI-EXEC] {' '.join(cmd)}")
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 0:
+            return res.stdout
+
+        err = res.stderr.strip() or res.stdout.strip()
+        err_lower = err.lower()
+        if "rate_limited" in err_lower or ("rate" in err_lower and "limit" in err_lower):
+            logger.info(f"[RATE-LIMIT] {err} – Warte {RATE_LIMIT_WAIT}s...")
+            time.sleep(RATE_LIMIT_WAIT)
+            continue
+
+        if retry_on_error:
+            logger.error(f"[CLI-RETRY] {' '.join(cmd)}: {err} – versuche erneut in {ERROR_RETRY_WAIT}s...")
+            time.sleep(ERROR_RETRY_WAIT)
+            continue
+
+        logger.error(f"[CLI-ERROR] {' '.join(cmd)}: {err}")
+        return None
+
+
+def collect_all_watchlist_isins(
+    portfolio_id: str = WATCHLIST_PORTFOLIO_ID,
+    extra_watchlist_portfolio_ids: Optional[Tuple[str, ...]] = EXTRA_WATCHLIST_PORTFOLIO_IDS,
+    excluded_security_types: Optional[Set[str]] = None,
+    excluded_isin_prefixes: Optional[Tuple[str, ...]] = None,
+    extra_isins: Optional[List[str]] = None,
+    retry_on_error: bool = True,
+    return_meta: bool = False,
+    enrich_sectors: bool = True,
+) -> Dict[str, Any]:
+    excl_types = DEFAULT_EXCLUDED_SECURITY_TYPES if excluded_security_types is None else excluded_security_types
+    excl_prefixes = DEFAULT_EXCLUDED_ISIN_PREFIXES if excluded_isin_prefixes is None else excluded_isin_prefixes
+
+    watchlist: Dict[str, str] = {}
+    meta: Dict[str, Dict[str, Any]] = {}
+    skipped_count = 0
+
+    def add_item(item: Dict[str, Any], group_name: str = "", source_portfolio_id: str = "") -> None:
+        nonlocal skipped_count
+        isin = item.get("isin")
+        if not isin:
+            return
+        sec_type = (item.get("security_type") or "").upper()
+        if (
+            sec_type in excl_types
+            or isin.upper().startswith(excl_prefixes)
+        ):
+            skipped_count += 1
+            return
+        name = item.get("name", "Unbekannt")
+        if isin not in watchlist or watchlist[isin] in ("Unbekannt", "Statische ISIN"):
+            watchlist[isin] = name
+        if isin not in meta:
+            meta[isin] = {
+                "name": watchlist[isin],
+                "security_type": sec_type,
+                "group": group_name,
+                "portfolio_ids": [source_portfolio_id] if source_portfolio_id else [],
+            }
+        else:
+            meta[isin]["name"] = watchlist[isin]
+            if sec_type and not meta[isin].get("security_type"):
+                meta[isin]["security_type"] = sec_type
+            if group_name and not meta[isin].get("group"):
+                meta[isin]["group"] = group_name
+            if source_portfolio_id and source_portfolio_id not in meta[isin]["portfolio_ids"]:
+                meta[isin]["portfolio_ids"].append(source_portfolio_id)
+
+    # 1. Portfolio-Groups (grouped + ungrouped items)
+    groups_raw = run_cli(
+        ["sc", "broker", "portfolio-groups", "--portfolio-id", portfolio_id, "--json"],
+        retry_on_error=retry_on_error,
+    )
+    if groups_raw:
+        res_groups = parse_res(groups_raw)
+        for grp in res_groups.get("portfolio_groups", []):
+            gname = (grp.get("name") or "").strip()
+            g_items = grp.get("items", [])
+            logger.debug(f"[GROUP] '{gname}': {len(g_items)} Items geladen")
+            for it in g_items:
+                add_item(it, group_name=gname, source_portfolio_id=portfolio_id)
+        for it in res_groups.get("ungrouped_items", []):
+            add_item(it, source_portfolio_id=portfolio_id)
+
+    # 2. Classic Watchlist (`sc broker watchlist`)
+    wl_ids = list(dict.fromkeys([portfolio_id, *(extra_watchlist_portfolio_ids or ())]))
+    for wl_pid in wl_ids:
+        wl_raw = run_cli(
+            ["sc", "broker", "watchlist", "--portfolio-id", wl_pid],
+            retry_on_error=retry_on_error,
+        )
+        if not wl_raw or not wl_raw.strip():
+            logger.error(f"[WATCHLIST] Leere Antwort für portfolio-id '{wl_pid}'")
+        else:
+            res_wl = parse_res(wl_raw)
+            wl_items = res_wl.get("items", [])
+            logger.debug(f"[WATCHLIST] '{wl_pid}': {len(wl_items)} Items geladen")
+            for it in wl_items:
+                add_item(it, source_portfolio_id=wl_pid)
+
+    # 3. Current Portfolio Holdings (`sc broker holdings`)
+    holdings_raw = run_cli(
+        ["sc", "broker", "holdings", "--portfolio-id", portfolio_id],
+        retry_on_error=retry_on_error,
+    )
+    if holdings_raw:
+        res_holdings = parse_res(holdings_raw)
+        for it in res_holdings.get("items", []):
+            add_item(it, source_portfolio_id=portfolio_id)
+
+    # 4. Extra / Static ISINs
+    if extra_isins:
+        for custom_isin in extra_isins:
+            watchlist.setdefault(custom_isin, "Statische ISIN")
+            meta.setdefault(custom_isin, {"name": "Statische ISIN", "security_type": "", "group": "", "portfolio_ids": []})
+
+    logger.info(f"Eindeutige ISINs gesamt: {len(watchlist)} (übersprungene Derivate/XS-ISINs: {skipped_count})")
+
+    # 5. Sektor & Subsektor aus lokalem Cache (ssector/<ISIN>) oder API anreichern
+    #    (nur für Einträge mit security_type == 'STOCK')
+    if enrich_sectors and watchlist:
+        stock_isins = [
+            isin for isin, m in meta.items()
+            if (m.get("security_type") or "").upper() == "STOCK"
+        ]
+        logger.debug(f"[SECTOR] Filtere auf security_type=='STOCK': {len(stock_isins)}/{len(watchlist)} ISINs")
+        if stock_isins:
+            sector_map = enrich_isins_with_sectors(stock_isins, names_map=watchlist)
+            for isin, info in sector_map.items():
+                if isin in meta:
+                    meta[isin]["ticker"] = info.get("ticker", "")
+                    meta[isin]["sector"] = info.get("sector", "")
+                    meta[isin]["subsector"] = info.get("subsector", "")
+
+    return meta if return_meta else watchlist
+
+
+def get_live_quotes(
+    isins: List[str], batch_size: int = 100, retry_on_error: bool = True
+) -> Dict[str, Dict[str, Any]]:
+    quotes_map: Dict[str, Dict[str, Any]] = {}
+    unique_isins = list(dict.fromkeys(isins))
+
+    for i in range(0, len(unique_isins), batch_size):
+        batch = unique_isins[i : i + batch_size]
+        isin_arg = ",".join(batch)
+        raw = run_cli(
+            ["sc", "quotes", "--isin", isin_arg, "--json"],
+            retry_on_error=retry_on_error,
+        )
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+            items = payload.get("data", {}).get("items", [])
+            for item in items:
+                isin = item.get("isin")
+                quote = item.get("quote")
+                if isin and quote and quote.get("mid_price") is not None:
+                    q_copy = dict(quote)
+                    if item.get("security_type"):
+                        q_copy["security_type"] = item["security_type"]
+                    quotes_map[isin] = q_copy
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            pass
+
+    return quotes_map
+
+
+def _check_candlesticks_freshness(
+    isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = 1, error_age_days: int = 4
+) -> None:
+    candles = data.get("candlesticks") or []
+    if not candles:
+        return
+    last_ts = (candles[-1].get("start_time_utc") or "")[:10]
+    if not last_ts:
+        return
+    try:
+        last_date = datetime.strptime(last_ts, "%Y-%m-%d").date()
+        age_days = (datetime.now(timezone.utc).date() - last_date).days
+        if age_days > error_age_days:
+            logger.error(
+                f"[STALE-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Tage alt > {error_age_days} Tage)!"
+            )
+        elif age_days > warn_age_days:
+            logger.warning(
+                f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Tage alt > {warn_age_days} Tag)"
+            )
+    except ValueError:
+        pass
+
+
+def get_candlesticks_cached(
+    isin: str,
+    timeframe: str = "three_months",
+    retry_on_error: bool = False,
+    force_refresh: bool = False,
+) -> Optional[Dict[str, Any]]:
+    prefix = "sw12" if timeframe == "one_year" else "sw3"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_file = CACHE_DIR / f"{prefix}_{isin}"
+
+    if not force_refresh and cache_file.exists():
+        age = time.time() - cache_file.stat().st_mtime
+        if age <= CACHE_TTL_SECONDS:
+            try:
+                data = json.loads(cache_file.read_text(encoding="utf-8"))
+                if data.get("candlesticks"):
+                    logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt)")
+                    _check_candlesticks_freshness(isin, timeframe, data)
+                    return data
+            except json.JSONDecodeError:
+                pass
+
+    raw = run_cli(
+        [
+            "sc", "broker", "candlesticks",
+            "--isin", isin,
+            "--timeframe", timeframe,
+            "--quote-source", "eix",
+        ],
+        retry_on_error=retry_on_error,
+    )
+    if not raw:
+        return None
+
+    try:
+        data = json.loads(raw)
+        if data.get("candlesticks"):
+            cache_file.write_text(raw, encoding="utf-8")
+            _check_candlesticks_freshness(isin, timeframe, data)
+        return data
+    except json.JSONDecodeError:
+        return None
+
+
+def find_alert_by_price(items: List[Dict[str, Any]], target_price: float) -> Tuple[str, str]:
+    best_match: Optional[Dict[str, Any]] = None
+    best_diff = float("inf")
+
+    for it in items:
+        if it.get("price") is None:
+            continue
+        diff = abs(float(it["price"]) - target_price)
+        if diff < 1e-2 and diff < best_diff:
+            best_diff = diff
+            best_match = it
+
+    if best_match:
+        return best_match.get("alert_id") or "Unbekannt", best_match.get("direction") or "?"
+    return "Unbekannt", "?"
+
+
+def add_price_alert(
+    isin: str,
+    target_price: float,
+    portfolio_id: str = ALERTS_PORTFOLIO_ID,
+    retry_on_error: bool = False,
+) -> Tuple[Optional[str], str, str]:
+    price_str = f"{target_price:.4f}"
+    raw = run_cli(
+        [
+            "sc", "broker", "price-alerts", "add",
+            "--isin", isin,
+            "--price", price_str,
+            "--portfolio-id", portfolio_id,
+        ],
+        retry_on_error=retry_on_error,
+    )
+    if raw is None:
+        return None, "Unbekannt", "?"
+    try:
+        items = parse_res(raw).get("items", [])
+        aid, direction = find_alert_by_price(items, target_price)
+        return raw, aid, direction
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return raw, "Unbekannt", "?"
