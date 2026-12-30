@@ -53,6 +53,33 @@ def parse_res(raw: str) -> Dict[str, Any]:
     return d.get("data", d).get("result", {})
 
 
+def count_significant_decimals(price_val: Any) -> int:
+    # Zaehlt echte Nachkommastellen ohne nachgestellte Nullen (z. B. 1.600000 -> 1)
+    if price_val is None:
+        return 0
+    try:
+        cleaned = round(float(price_val), 6)
+    except (ValueError, TypeError):
+        return 0
+    s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
+    return len(s.split(".")[1]) if "." in s else 0
+
+
+def format_target_price(raw_price: float, target_decimals: int = 3) -> float:
+    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
+    cleaned = round(raw_price, 6)
+    decimals = count_significant_decimals(cleaned)
+    step = 10 ** (-target_decimals)
+
+    if decimals > target_decimals:
+        res = round(cleaned, target_decimals)
+        dec_res = count_significant_decimals(res)
+        return round(res + step, target_decimals) if dec_res < target_decimals else res
+    elif decimals < target_decimals:
+        return round(cleaned + step, target_decimals)
+    return round(cleaned, target_decimals)
+
+
 def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
     while True:
         logger.debug(f"[CLI-EXEC] {' '.join(cmd)}")
@@ -394,8 +421,10 @@ def add_price_alert(
     target_price: float,
     portfolio_id: str = BROKER3_PORTFOLIO_ID,
     retry_on_error: bool = False,
-) -> Tuple[Optional[str], str, str]:
-    price_str = f"{target_price:.4f}"
+    decimals: int = 3,
+) -> Tuple[Optional[str], str, str, float]:
+    formatted_price = format_target_price(target_price, target_decimals=decimals)
+    price_str = f"{formatted_price:.{decimals}f}"
     raw = run_cli(
         [
             "sc", "broker", "price-alerts", "add",
@@ -406,10 +435,10 @@ def add_price_alert(
         retry_on_error=retry_on_error,
     )
     if raw is None:
-        return None, "Unbekannt", "?"
+        return None, "Unbekannt", "?", formatted_price
     try:
         items = parse_res(raw).get("items", [])
-        aid, direction = find_alert_by_price(items, target_price)
-        return raw, aid, direction
+        aid, direction = find_alert_by_price(items, formatted_price)
+        return raw, aid, direction, formatted_price
     except (json.JSONDecodeError, ValueError, TypeError):
-        return raw, "Unbekannt", "?"
+        return raw, "Unbekannt", "?", formatted_price

@@ -103,8 +103,7 @@ def main():
                 logger.info(f"[QUOTE] Aktuell={mid:.4f} {curr} | Intraday={perf*100:+.2f}% | Vortag={prev:.4f} {curr}")
 
                 for off in ALERT_OFFSETS:
-                    tp = round(prev * (1 + off), 4)
-                    _, aid, direction = add_price_alert(isin, tp, BROKER3_PORTFOLIO_ID)
+                    _, aid, direction, tp = add_price_alert(isin, prev * (1 + off), BROKER3_PORTFOLIO_ID, decimals=4)
                     logger.info(f"[ALERT] {off*100:+.1f}% ({direction}) @ {tp:.4f} {curr} | id: {aid}")
                     entry["alerts"].append({"offset": off, "target": tp, "alert_id": aid, "direction": direction})
                 with_alerts_count += 1

@@ -230,7 +230,19 @@ def fetch_tickers_openfigi(isins: List[str], batch_size: int = 10) -> Dict[str, 
     return result
 
 
-def fetch_fmp_sector_info(ticker: str, api_key: str) -> Optional[Dict[str, str]]:
+def fetch_fmp_sector_info(
+    ticker: str,
+    api_key: str,
+    isin: str = "",
+    name: str = "",
+) -> Optional[Dict[str, str]]:
+    ctx_parts = []
+    if isin:
+        ctx_parts.append(f"ISIN: {isin}")
+    if name:
+        ctx_parts.append(f"Name: {name}")
+    ctx = f" ({', '.join(ctx_parts)})" if ctx_parts else ""
+
     try:
         data = _http_get_json(
             FMP_PROFILE_URL,
@@ -247,12 +259,11 @@ def fetch_fmp_sector_info(ticker: str, api_key: str) -> Optional[Dict[str, str]]
             }
     except urllib.error.HTTPError as http_err:
         if http_err.code == 429:
-            logger.error("[FMP] HTTP 429 Tages-/Minuten-Rate-Limit erreicht! Breche weitere API-Calls ab.")
+            logger.error(f"[FMP] HTTP 429 Tages-/Minuten-Rate-Limit erreicht bei '{ticker}'{ctx}! Breche weitere API-Calls ab.")
             return {"_rate_limited": "1"}
         if http_err.code in (402, 404):
-            logger.debug(f"[FMP] HTTP {http_err.code} für '{ticker}' (nicht im Free-Plan/nicht gefunden)")
-            return None
-        _log_and_raise_http_error("FMP", f"{FMP_PROFILE_URL}?symbol={ticker}", http_err)
+            return {"_http_status": str(http_err.code)}
+        _log_and_raise_http_error("FMP", f"{FMP_PROFILE_URL}?symbol={ticker}{ctx}", http_err)
     return None
 
 
@@ -298,16 +309,30 @@ def enrich_isins_with_sectors(
         name = norm_names.get(isin) or figi.get("name", "")
 
         if ticker and fmp_key:
-            fmp_info = fetch_fmp_sector_info(ticker, fmp_key)
+            fmp_info = fetch_fmp_sector_info(ticker, fmp_key, isin=isin, name=name)
             if fmp_info and fmp_info.get("_rate_limited"):
                 break
+
+            primary_status = fmp_info.get("_http_status") if fmp_info else None
             if (not fmp_info or not fmp_info.get("sector")) and fb_ticker:
                 time.sleep(sleep_seconds)
-                fmp_info = fetch_fmp_sector_info(fb_ticker, fmp_key)
-                if fmp_info and fmp_info.get("_rate_limited"):
+                fb_info = fetch_fmp_sector_info(fb_ticker, fmp_key, isin=isin, name=name)
+                if fb_info and fb_info.get("_rate_limited"):
                     break
+                if fb_info and fb_info.get("sector"):
+                    fmp_info = fb_info
+                else:
+                    fb_status = fb_info.get("_http_status") if fb_info else "keine Daten"
+                    logger.debug(
+                        f"[FMP] HTTP {primary_status or 'keine Daten'} für '{ticker}' und Fallback '{fb_ticker}' ({fb_status}) "
+                        f"fehlgeschlagen (ISIN: {isin}, Name: {name or '?'})"
+                    )
+            elif primary_status:
+                logger.debug(
+                    f"[FMP] HTTP {primary_status} für '{ticker}' ohne Fallback (ISIN: {isin}, Name: {name or '?'})"
+                )
 
-            if fmp_info:
+            if fmp_info and not fmp_info.get("_http_status"):
                 sector = fmp_info.get("sector", "")
                 subsector = fmp_info.get("subsector", "")
                 if not name and fmp_info.get("company_name"):
@@ -329,7 +354,7 @@ def enrich_isins_with_sectors(
                 f"[SECTOR-NEW] {isin} ({name or '?'}) -> {ticker} | {sector or '?'} / {subsector or '?'}"
             )
         else:
-            logger.warning(f"[SECTOR-SKIP] {isin} nicht gecacht (kein Ticker ermittelt)")
+            logger.warning(f"[SECTOR-SKIP] {isin} ({name or '?'}) nicht gecacht (kein Ticker ermittelt)")
 
         results[isin] = record
 

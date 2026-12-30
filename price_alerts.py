@@ -42,6 +42,8 @@ from common.broker_utils import (
     CACHE_DIR,
     add_price_alert,
     collect_all_watchlist_isins,
+    count_significant_decimals,
+    format_target_price,
     get_candlesticks_cached,
     get_live_quotes,
     get_output_json_path,
@@ -84,30 +86,6 @@ INDEX_ETF_ISINS = {
 
 EXTRA_ISINS: List[str] = list(INDEX_ETF_ISINS)
 
-def count_significant_decimals(price_val: Any) -> int:
-    # Zaehlt echte Nachkommastellen ohne nachgestellte Nullen (z. B. 1.600000 -> 1)
-    if price_val is None:
-        return 0
-    try:
-        cleaned = round(float(price_val), 6)
-    except (ValueError, TypeError):
-        return 0
-    s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
-    return len(s.split(".")[1]) if "." in s else 0
-
-def format_target_price(raw_price: float) -> float:
-    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
-    cleaned = round(raw_price, 6)
-    decimals = count_significant_decimals(cleaned)
-
-    if decimals > 3:
-        res = round(cleaned, 3)
-        # Falls durch das Runden (z. B. 10.1299 -> 10.13) weniger als 3 Stellen entstehen
-        dec_res = count_significant_decimals(res)
-        return round(res + 0.001, 3) if dec_res < 3 else res
-    elif decimals < 3:
-        return round(cleaned + 0.001, 3)
-    return round(cleaned, 3)
 
 def calc_daily_atr(candles: List[Dict[str, Any]], period: int = 14) -> float:
     if len(candles) < 2:
@@ -121,6 +99,7 @@ def calc_daily_atr(candles: List[Dict[str, Any]], period: int = 14) -> float:
         trs.append(tr)
     recent = trs[-period:] if len(trs) >= period else trs
     return sum(recent) / len(recent) if recent else 0.0
+
 
 def calc_dynamic_base(mid: float, prev_close: float, atr_14d: float) -> Tuple[float, str]:
     diff = mid - prev_close
@@ -142,6 +121,7 @@ def calc_dynamic_base(mid: float, prev_close: float, atr_14d: float) -> Tuple[fl
     if abs(diff / prev_close) >= INTRADAY_THRESHOLD:
         return mid, "aktueller_kurs"
     return prev_close, "vortagesschluss"
+
 
 def cleanup_price_alerts() -> None:
     logger.info("=== Schritt 1: Alerts bereinigen (>= 3 Nachkommastellen auf Broker 1, 2 & 3) ===")
@@ -179,6 +159,7 @@ def cleanup_price_alerts() -> None:
             )
             if rem_raw and parse_res(rem_raw).get("removed"):
                 logger.info("  -> Entfernt.")
+
 
 def process_watchlist_interleaved(dry_run: bool = False) -> None:
     logger.info(f"=== Schritt 2: Portfolio-Groups, Watchlist & Holdings abrufen ({BROKER1_PORTFOLIO_ID}) ===")
@@ -367,18 +348,19 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
         for offset in offsets:
             is_extra = has_extra_dip_alert and offset == DIP_REBOUND_PERCENTAGE
             ref_base = mid if is_extra else base_price
-            target_price = format_target_price(ref_base * (1 + offset))
+            raw_target = ref_base * (1 + offset)
             tag = f" [Extra-Rebound @ {mid:.3f}]" if is_extra else ""
 
             if dry_run:
+                target_price = format_target_price(raw_target)
                 direction = "UP" if offset > 0 else "DOWN"
                 aid = "DRY_RUN"
                 logger.info(
                     f"  -> [DRY-RUN | {broker_label}] {offset*100:+.2f}%{tag} ({direction}) @ {target_price:.3f} {curr}"
                 )
             else:
-                add_raw, aid, direction = add_price_alert(
-                    isin, target_price, target_portfolio_id, retry_on_error=True
+                add_raw, aid, direction, target_price = add_price_alert(
+                    isin, raw_target, target_portfolio_id, retry_on_error=True
                 )
                 if add_raw is not None:
                     logger.info(
@@ -416,6 +398,7 @@ def process_watchlist_interleaved(dry_run: bool = False) -> None:
 
     logger.info(f"Fertig! Ergebnisse in '{OUTPUT_JSON_PATH}' gespeichert.")
 
+
 def main() -> None:
     arg = sys.argv[1].strip().lower() if len(sys.argv) > 1 else ""
     dry_run = (arg == "dry")
@@ -430,6 +413,7 @@ def main() -> None:
         logger.info("Argument erkannt – beende nach dem Löschen der Alerts.")
         return
     process_watchlist_interleaved(dry_run=False)
+
 
 if __name__ == "__main__":
     main()
