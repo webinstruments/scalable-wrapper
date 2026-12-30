@@ -225,7 +225,6 @@ def get_live_quotes(
     return quotes_map
 
 
-
 def count_business_days(start_date: date, end_date: date) -> int:
     if end_date <= start_date:
         return 0
@@ -238,7 +237,9 @@ def count_business_days(start_date: date, end_date: date) -> int:
     return days
 
 
-def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = STALE_WARN_AGE_DAYS) -> Tuple[bool, int]:
+def is_candles_stale(
+    candles: List[Dict[str, Any]], warn_age_days: int = STALE_WARN_AGE_DAYS
+) -> Tuple[bool, int]:
     if not candles:
         return True, -1
     last_candle = candles[-1]
@@ -255,7 +256,11 @@ def is_candles_stale(candles: List[Dict[str, Any]], warn_age_days: int = STALE_W
 
 
 def _check_candlesticks_freshness(
-    isin: str, timeframe: str, data: Dict[str, Any], warn_age_days: int = STALE_WARN_AGE_DAYS, error_age_days: int = 4
+    isin: str,
+    timeframe: str,
+    data: Dict[str, Any],
+    warn_age_days: int = STALE_WARN_AGE_DAYS,
+    error_age_days: int = 4,
 ) -> None:
     is_stale, age_days = is_candles_stale(data.get("candlesticks") or [], warn_age_days=warn_age_days)
     data["is_stale"] = is_stale
@@ -276,6 +281,34 @@ def _check_candlesticks_freshness(
             f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {warn_age_days})"
         )
 
+
+def _fetch_candlesticks_from_cli(
+    isin: str, timeframe: str, quote_source: str, retry_on_error: bool
+) -> Optional[Dict[str, Any]]:
+    logger.debug(f"[CANDLES-FETCH] {isin} ({timeframe}) via --quote-source {quote_source}...")
+    raw = run_cli(
+        [
+            "sc", "broker", "candlesticks",
+            "--isin", isin,
+            "--timeframe", timeframe,
+            "--quote-source", quote_source,
+        ],
+        retry_on_error=retry_on_error,
+    )
+    if not raw:
+        logger.warning(f"[CANDLES-EMPTY] {isin} ({timeframe}): Leere Antwort von '{quote_source}'.")
+        return None
+    try:
+        data = json.loads(raw)
+        if data.get("candlesticks"):
+            data["_quote_source"] = quote_source
+            return data
+        logger.warning(f"[CANDLES-EMPTY] {isin} ({timeframe}): Keine Kerzen im JSON von '{quote_source}'.")
+    except json.JSONDecodeError as exc:
+        logger.error(f"[CANDLES-JSON-ERR] {isin} ({timeframe}) von '{quote_source}': {exc}")
+    return None
+
+
 def get_candlesticks_cached(
     isin: str,
     timeframe: str = "three_months",
@@ -292,32 +325,50 @@ def get_candlesticks_cached(
             try:
                 data = json.loads(cache_file.read_text(encoding="utf-8"))
                 if data.get("candlesticks"):
-                    logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt)")
-                    _check_candlesticks_freshness(isin, timeframe, data)
-                    return data
+                    cached_src = data.get("_quote_source", "eix")
+                    _, age_cached = is_candles_stale(data.get("candlesticks") or [])
+                    # Wenn Kerze vom Vortag oder älter ist (age_cached >= 1 Handelstag) oder unlesbar (< 0):
+                    # Cache invalidieren und beide Befehle (eix + ggf. gettex) frisch ausführen
+                    if age_cached == 0:
+                        logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
+                        _check_candlesticks_freshness(isin, timeframe, data)
+                        return data
+                    logger.info(
+                        f"[CACHE-INVALIDATE] {cache_file}: Kerze vom Vortag oder älter ({age_cached} Handelstage alt, Quelle={cached_src}) -> lade neu..."
+                    )
             except json.JSONDecodeError:
                 pass
 
-    raw = run_cli(
-        [
-            "sc", "broker", "candlesticks",
-            "--isin", isin,
-            "--timeframe", timeframe,
-            "--quote-source", "eix",
-        ],
-        retry_on_error=retry_on_error,
-    )
-    if not raw:
+    data = _fetch_candlesticks_from_cli(isin, timeframe, "eix", retry_on_error=retry_on_error)
+    if data:
+        is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
+    else:
+        is_stale_eix, age_eix = True, -1
+
+    # Fallback auf 'gettex', falls 'eix' keine Daten oder veraltete (stale) Kerzen liefert
+    if is_stale_eix:
+        logger.info(f"[CANDLES-FALLBACK] {isin} ({timeframe}): 'eix' stale ({age_eix}d) -> versuche 'gettex'...")
+        data_gettex = _fetch_candlesticks_from_cli(isin, timeframe, "gettex", retry_on_error=retry_on_error)
+        if data_gettex:
+            _, age_gettex = is_candles_stale(data_gettex.get("candlesticks") or [])
+            if data is None or (age_gettex >= 0 and (age_eix < 0 or age_gettex < age_eix)):
+                logger.info(
+                    f"[CANDLES-FALLBACK-OK] {isin} ({timeframe}): Wechsle auf 'gettex' ({age_gettex}d alt statt 'eix' {age_eix}d)."
+                )
+                data = data_gettex
+            else:
+                logger.info(
+                    f"[CANDLES-FALLBACK-SKIP] {isin} ({timeframe}): 'gettex' nicht aktueller ({age_gettex}d vs. 'eix' {age_eix}d) -> bleibe bei 'eix'."
+                )
+        else:
+            logger.warning(f"[CANDLES-FALLBACK-FAIL] {isin} ({timeframe}): Kein Ergebnis von 'gettex' -> bleibe bei 'eix'.")
+
+    if not data:
         return None
 
-    try:
-        data = json.loads(raw)
-        if data.get("candlesticks"):
-            cache_file.write_text(raw, encoding="utf-8")
-            _check_candlesticks_freshness(isin, timeframe, data)
-        return data
-    except json.JSONDecodeError:
-        return None
+    cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    _check_candlesticks_freshness(isin, timeframe, data)
+    return data
 
 
 def find_alert_by_price(items: List[Dict[str, Any]], target_price: float) -> Tuple[str, str]:
