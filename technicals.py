@@ -1,9 +1,6 @@
 # SUMMARY: CLI Scanner auf Basis von three_months Tageskerzen via sc broker candlesticks mit 30-Minuten File-Cache (scache/sw3_<isin> & scache/sw12_<isin>), SMA20/SMA50 Trend-Analyse, Slope, RVOL & Double-Top / Failed-Double-Top Erkennung.
-import json
 import sys
 import time
-import urllib.request
-from datetime import datetime, timezone
 from pathlib import Path
 
 from loguru import logger
@@ -15,31 +12,10 @@ from common.broker_utils import (
     get_output_json_path,
     save_json,
 )
+from common.yahoo_api import get_yahoo_volumes
 
 WATCHLIST = sys.argv[1] if len(sys.argv) > 1 else "watchlist.txt"
 OUT_JSON = get_output_json_path(__file__)
-
-
-
-
-def get_vols(ticker):
-    if not ticker or not ticker.strip():
-        return {}
-    sym = ticker.strip().split()[0].upper()
-    host = ".".join(["query1", "finance", "yahoo", "com"])
-    url = f"https://{host}/v8/finance/chart/{sym}?range=3mo&interval=1d"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        time.sleep(0.5)
-        with urllib.request.urlopen(req, timeout=10) as r:
-            res = json.loads(r.read().decode())["chart"]["result"][0]
-        ts, vs = res.get("timestamp", []), res["indicators"]["quote"][0].get("volume", [])
-        vmap = {datetime.fromtimestamp(t, tz=timezone.utc).strftime("%Y-%m-%d"): float(v) for t, v in zip(ts, vs) if t and v}
-        logger.debug(f"[VOL-OK] Yahoo {sym}: {len(vmap)}d")
-        return vmap
-    except Exception as e:
-        logger.warning(f"[VOL-FAIL] Yahoo {sym}: {e}")
-        return {}
 
 
 def get_macro(isin):
@@ -109,6 +85,7 @@ def trend_setup(app, curr, s50, s50_rising, atr, h, l, macro, r_now):
 
     return None
 
+
 def analyze(isin, name, candles, is_stale=False):
     if len(candles) < 50:
         return None, None, None, False
@@ -143,7 +120,8 @@ def analyze(isin, name, candles, is_stale=False):
     def get_rvol():
         nonlocal vmap_cache
         if vmap_cache is None:
-            vmap_cache = get_vols(name)
+            time.sleep(0.5)
+            vmap_cache = get_yahoo_volumes(name)
         vols = np.array([vmap_cache.get(d, 0.0) for d in dates])
         has_v = np.count_nonzero(vols) >= 15
         avg10 = float(np.mean(vols[-11:-1])) if has_v and len(vols) >= 11 else 0.0

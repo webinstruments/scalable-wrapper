@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common.log_config import logger
 from common.sector_utils import enrich_isins_with_sectors
+from common.yahoo_api import fill_missing_candles_from_yahoo
 
 
 def require_env(name: str) -> str:
@@ -345,56 +346,108 @@ def get_candlesticks_cached(
     prefix = "sw12" if timeframe == "one_year" else "sw3"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = CACHE_DIR / f"{prefix}_{isin}"
+    today_date = datetime.now(timezone.utc).date()
+
+    cached_data: Optional[Dict[str, Any]] = None
+    checked_sources: Set[str] = set()
+    cache_fresh_by_ttl = False
 
     if not force_refresh and cache_file.exists():
-        age = time.time() - cache_file.stat().st_mtime
-        if age <= CACHE_TTL_SECONDS:
-            try:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-                if data.get("candlesticks"):
-                    cached_src = data.get("_quote_source", "eix")
-                    is_stale_cached, age_cached = is_candles_stale(data.get("candlesticks") or [])
-                    # Kerzen von heute (0) oder vom Vortag (1 Handelstag) sind aktuell -> gültiger Cache-Hit.
-                    # Nur wenn die Kerze älter als der Vortag ist (is_stale_cached == True) oder unlesbar (< 0),
-                    # wird der Cache invalidiert und eix + ggf. gettex neu geladen.
-                    if not is_stale_cached and age_cached >= 0:
-                        logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
-                        _check_candlesticks_freshness(isin, timeframe, data)
-                        return data
-                    logger.info(
-                        f"[CACHE-INVALIDATE] {cache_file}: Kerze älter als Vortag ({age_cached} Handelstage alt, Quelle={cached_src}) -> lade neu..."
+        stat = cache_file.stat()
+        age = time.time() - stat.st_mtime
+        cache_date = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).date()
+        cache_fresh_by_ttl = (age <= CACHE_TTL_SECONDS)
+
+        try:
+            loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+            if loaded.get("_empty") and cache_fresh_by_ttl and cache_date == today_date:
+                logger.error(f"[NO-CANDLES] {isin} ({timeframe}): Keine Kerzendaten verfuegbar (aus Cache {cache_file}, {int(age)}s alt)!")
+                return None
+            if loaded.get("candlesticks"):
+                cached_data = loaded
+                if cache_date == today_date:
+                    checked_sources = set(loaded.get("_checked_sources") or [loaded.get("_quote_source", "eix")])
+
+                is_stale_cached, age_cached = is_candles_stale(loaded.get("candlesticks") or [])
+                cached_src = loaded.get("_quote_source", "eix")
+
+                if not is_stale_cached and age_cached >= 0 and cache_fresh_by_ttl:
+                    logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
+                    _check_candlesticks_freshness(isin, timeframe, loaded)
+                    return loaded
+
+                if cache_fresh_by_ttl and {"eix", "gettex", "yahoo"}.issubset(checked_sources):
+                    logger.debug(
+                        f"[CACHE-HIT-STALE] {cache_file} ({int(age)}s alt): Alle Quellen heute bereits geprueft -> kein erneuter Call."
                     )
-            except json.JSONDecodeError:
-                pass
+                    _check_candlesticks_freshness(isin, timeframe, loaded)
+                    return loaded
 
-    data = _fetch_candlesticks_from_cli(isin, timeframe, "eix", retry_on_error=retry_on_error)
-    if data:
-        is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
+                logger.info(
+                    f"[CACHE-REFRESH] {cache_file}: Alter={int(age)}s (TTL={CACHE_TTL_SECONDS}s), "
+                    f"Kerzenalter={age_cached}d, heute_geprueft={sorted(checked_sources) or 'keine'} -> aktualisiere..."
+                )
+        except json.JSONDecodeError:
+            pass
+
+    data: Optional[Dict[str, Any]] = cached_data
+    is_stale_eix = True
+    age_eix = -1
+
+    # 1. 'eix' abfragen
+    if "eix" not in checked_sources or not cache_fresh_by_ttl or data is None:
+        fresh_eix = _fetch_candlesticks_from_cli(isin, timeframe, "eix", retry_on_error=retry_on_error)
+        checked_sources.add("eix")
+        if fresh_eix:
+            data = fresh_eix
+            is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
     else:
-        is_stale_eix, age_eix = True, -1
+        is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
 
-    # Fallback auf 'gettex', falls 'eix' keine Daten oder veraltete (stale) Kerzen liefert
+    # 2. Fallback auf 'gettex'
     if is_stale_eix:
-        logger.info(f"[CANDLES-FALLBACK] {isin} ({timeframe}): 'eix' stale ({age_eix}d) -> versuche 'gettex'...")
-        data_gettex = _fetch_candlesticks_from_cli(isin, timeframe, "gettex", retry_on_error=retry_on_error)
-        if data_gettex:
-            _, age_gettex = is_candles_stale(data_gettex.get("candlesticks") or [])
-            if data is None or (age_gettex >= 0 and (age_eix < 0 or age_gettex < age_eix)):
-                logger.info(
-                    f"[CANDLES-FALLBACK-OK] {isin} ({timeframe}): Wechsle auf 'gettex' ({age_gettex}d alt statt 'eix' {age_eix}d)."
-                )
-                data = data_gettex
+        if "gettex" not in checked_sources or not cache_fresh_by_ttl:
+            logger.info(f"[CANDLES-FALLBACK] {isin} ({timeframe}): 'eix' stale ({age_eix}d) -> versuche 'gettex'...")
+            data_gettex = _fetch_candlesticks_from_cli(isin, timeframe, "gettex", retry_on_error=retry_on_error)
+            checked_sources.add("gettex")
+            if data_gettex:
+                _, age_gettex = is_candles_stale(data_gettex.get("candlesticks") or [])
+                if data is None or (age_gettex >= 0 and (age_eix < 0 or age_gettex < age_eix)):
+                    logger.info(
+                        f"[CANDLES-FALLBACK-OK] {isin} ({timeframe}): Wechsle auf 'gettex' ({age_gettex}d alt statt 'eix' {age_eix}d)."
+                    )
+                    data = data_gettex
+                else:
+                    logger.info(
+                        f"[CANDLES-FALLBACK-SKIP] {isin} ({timeframe}): 'gettex' nicht aktueller ({age_gettex}d vs. 'eix' {age_eix}d) -> bleibe bei 'eix'."
+                    )
             else:
-                logger.info(
-                    f"[CANDLES-FALLBACK-SKIP] {isin} ({timeframe}): 'gettex' nicht aktueller ({age_gettex}d vs. 'eix' {age_eix}d) -> bleibe bei 'eix'."
-                )
-        else:
-            logger.warning(f"[CANDLES-FALLBACK-FAIL] {isin} ({timeframe}): Kein Ergebnis von 'gettex' -> bleibe bei 'eix'.")
+                logger.warning(f"[CANDLES-FALLBACK-FAIL] {isin} ({timeframe}): Kein Ergebnis von 'gettex' -> bleibe bei 'eix'.")
 
     if not data:
+        logger.error(
+            f"[NO-CANDLES] {isin} ({timeframe}): Keine Kerzendaten von 'eix' oder 'gettex' erhalten!"
+        )
+        empty_payload = {
+            "isin": isin,
+            "timeframe": timeframe,
+            "candlesticks": [],
+            "_empty": True,
+            "_checked_sources": sorted(checked_sources),
+        }
+        cache_file.write_text(json.dumps(empty_payload, ensure_ascii=False), encoding="utf-8")
         return None
 
+    # 3. Fallback auf Yahoo Finance + EZB-Wechselkurs-Cache (nur fehlende Tage nachfuellen)
+    is_still_stale, _ = is_candles_stale(data.get("candlesticks") or [])
+    if is_still_stale and "yahoo" not in checked_sources:
+        data = fill_missing_candles_from_yahoo(isin, timeframe, data, cache_dir=CACHE_DIR)
+        checked_sources.add("yahoo")
+
+    data["_checked_sources"] = sorted(checked_sources)
     cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    # Warnung/Error nur noch, wenn nach eix, gettex UND Yahoo immer noch stale
     _check_candlesticks_freshness(isin, timeframe, data)
     return data
 
