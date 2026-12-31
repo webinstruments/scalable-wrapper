@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from common.log_config import logger
 from common.sector_utils import enrich_isins_with_sectors
-
+from common.yahoo_api import fill_missing_candles_from_yahoo
 
 def require_env(name: str) -> str:
     val = os.environ.get(name, "").strip()
@@ -16,11 +16,10 @@ def require_env(name: str) -> str:
         raise RuntimeError(f"Erforderliche Umgebungsvariable '{name}' ist nicht gesetzt oder leer.")
     return val
 
-
 BROKER1_PORTFOLIO_ID = require_env("SCW_BROKER1")
 BROKER2_PORTFOLIO_ID = require_env("SCW_BROKER2")
 BROKER3_PORTFOLIO_ID = require_env("SCW_BROKER3")
-EXTRA_BROKER1_PORTFOLIO_IDS: Tuple[str, ...] = (
+EXTRA_WATCHLIST_PORTFOLIO_IDS: Tuple[str, ...] = (
     BROKER2_PORTFOLIO_ID,
     BROKER3_PORTFOLIO_ID,
 )
@@ -36,49 +35,18 @@ STALE_WARN_AGE_DAYS = 1
 DEFAULT_EXCLUDED_SECURITY_TYPES: Set[str] = {"DERIVATIVE"}
 DEFAULT_EXCLUDED_ISIN_PREFIXES: Tuple[str, ...] = ("XS",)
 
-
 def get_output_json_path(script_file: str) -> Path:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     return RESULTS_DIR / f"{Path(script_file).stem}.json"
-
 
 def save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
-
 def parse_res(raw: str) -> Dict[str, Any]:
     d = json.loads(raw)
     return d.get("data", d).get("result", {})
-
-
-def count_significant_decimals(price_val: Any) -> int:
-    # Zaehlt echte Nachkommastellen ohne nachgestellte Nullen (z. B. 1.600000 -> 1)
-    if price_val is None:
-        return 0
-    try:
-        cleaned = round(float(price_val), 6)
-    except (ValueError, TypeError):
-        return 0
-    s = f"{cleaned:.6f}".rstrip("0").rstrip(".")
-    return len(s.split(".")[1]) if "." in s else 0
-
-
-def format_target_price(raw_price: float, target_decimals: int = 3) -> float:
-    # Auf 6 Nachkommastellen bereinigen, um Float-Ungenauigkeiten zu vermeiden
-    cleaned = round(raw_price, 6)
-    decimals = count_significant_decimals(cleaned)
-    step = 10 ** (-target_decimals)
-
-    if decimals > target_decimals:
-        res = round(cleaned, target_decimals)
-        dec_res = count_significant_decimals(res)
-        return round(res + step, target_decimals) if dec_res < target_decimals else res
-    elif decimals < target_decimals:
-        return round(cleaned + step, target_decimals)
-    return round(cleaned, target_decimals)
-
 
 def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
     while True:
@@ -102,10 +70,9 @@ def run_cli(cmd: List[str], retry_on_error: bool = False) -> Optional[str]:
         logger.error(f"[CLI-ERROR] {' '.join(cmd)}: {err}")
         return None
 
-
 def collect_all_watchlist_isins(
     portfolio_id: str = BROKER1_PORTFOLIO_ID,
-    extra_watchlist_portfolio_ids: Optional[Tuple[str, ...]] = EXTRA_BROKER1_PORTFOLIO_IDS,
+    extra_watchlist_portfolio_ids: Optional[Tuple[str, ...]] = EXTRA_WATCHLIST_PORTFOLIO_IDS,
     excluded_security_types: Optional[Set[str]] = None,
     excluded_isin_prefixes: Optional[Tuple[str, ...]] = None,
     extra_isins: Optional[List[str]] = None,
@@ -219,7 +186,6 @@ def collect_all_watchlist_isins(
 
     return meta if return_meta else watchlist
 
-
 def get_live_quotes(
     isins: List[str], batch_size: int = 100, retry_on_error: bool = True
 ) -> Dict[str, Dict[str, Any]]:
@@ -251,7 +217,6 @@ def get_live_quotes(
 
     return quotes_map
 
-
 def count_business_days(start_date: date, end_date: date) -> int:
     if end_date <= start_date:
         return 0
@@ -262,7 +227,6 @@ def count_business_days(start_date: date, end_date: date) -> int:
         if cur.weekday() < 5:  # Mo-Fr (Sa/So ausgenommen)
             days += 1
     return days
-
 
 def is_candles_stale(
     candles: List[Dict[str, Any]], warn_age_days: int = STALE_WARN_AGE_DAYS
@@ -280,7 +244,6 @@ def is_candles_stale(
         return age_bdays > warn_age_days, age_bdays
     except ValueError:
         return True, -1
-
 
 def _check_candlesticks_freshness(
     isin: str,
@@ -308,7 +271,6 @@ def _check_candlesticks_freshness(
             f"[OLD-CANDLES] {isin} ({timeframe}): Letzte Kerze ist vom {last_ts} ({age_days} Handelstage alt > {warn_age_days})"
         )
 
-
 def _fetch_candlesticks_from_cli(
     isin: str, timeframe: str, quote_source: str, retry_on_error: bool
 ) -> Optional[Dict[str, Any]]:
@@ -335,7 +297,6 @@ def _fetch_candlesticks_from_cli(
         logger.error(f"[CANDLES-JSON-ERR] {isin} ({timeframe}) von '{quote_source}': {exc}")
     return None
 
-
 def get_candlesticks_cached(
     isin: str,
     timeframe: str = "three_months",
@@ -345,59 +306,110 @@ def get_candlesticks_cached(
     prefix = "sw12" if timeframe == "one_year" else "sw3"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = CACHE_DIR / f"{prefix}_{isin}"
+    today_date = datetime.now(timezone.utc).date()
+
+    cached_data: Optional[Dict[str, Any]] = None
+    checked_sources: Set[str] = set()
+    cache_fresh_by_ttl = False
 
     if not force_refresh and cache_file.exists():
-        age = time.time() - cache_file.stat().st_mtime
-        if age <= CACHE_TTL_SECONDS:
-            try:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-                if data.get("candlesticks"):
-                    cached_src = data.get("_quote_source", "eix")
-                    is_stale_cached, age_cached = is_candles_stale(data.get("candlesticks") or [])
-                    # Kerzen von heute (0) oder vom Vortag (1 Handelstag) sind aktuell -> gültiger Cache-Hit.
-                    # Nur wenn die Kerze älter als der Vortag ist (is_stale_cached == True) oder unlesbar (< 0),
-                    # wird der Cache invalidiert und eix + ggf. gettex neu geladen.
-                    if not is_stale_cached and age_cached >= 0:
-                        logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
-                        _check_candlesticks_freshness(isin, timeframe, data)
-                        return data
-                    logger.info(
-                        f"[CACHE-INVALIDATE] {cache_file}: Kerze älter als Vortag ({age_cached} Handelstage alt, Quelle={cached_src}) -> lade neu..."
+        stat = cache_file.stat()
+        age = time.time() - stat.st_mtime
+        cache_date = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).date()
+        cache_fresh_by_ttl = (age <= CACHE_TTL_SECONDS)
+
+        try:
+            loaded = json.loads(cache_file.read_text(encoding="utf-8"))
+            if loaded.get("_empty") and cache_fresh_by_ttl and cache_date == today_date:
+                logger.error(f"[NO-CANDLES] {isin} ({timeframe}): Keine Kerzendaten verfuegbar (aus Cache {cache_file}, {int(age)}s alt)!")
+                return None
+            if loaded.get("candlesticks"):
+                cached_data = loaded
+                if cache_date == today_date:
+                    checked_sources = set(loaded.get("_checked_sources") or [loaded.get("_quote_source", "eix")])
+
+                is_stale_cached, age_cached = is_candles_stale(loaded.get("candlesticks") or [])
+                cached_src = loaded.get("_quote_source", "eix")
+
+                if not is_stale_cached and age_cached >= 0 and cache_fresh_by_ttl:
+                    logger.debug(f"[CACHE-HIT] {cache_file} ({int(age)}s alt, Quelle={cached_src})")
+                    _check_candlesticks_freshness(isin, timeframe, loaded)
+                    return loaded
+
+                if cache_fresh_by_ttl and {"eix", "gettex", "yahoo"}.issubset(checked_sources):
+                    logger.debug(
+                        f"[CACHE-HIT-STALE] {cache_file} ({int(age)}s alt): Alle Quellen heute bereits geprueft -> kein erneuter Call."
                     )
-            except json.JSONDecodeError:
-                pass
+                    _check_candlesticks_freshness(isin, timeframe, loaded)
+                    return loaded
 
-    data = _fetch_candlesticks_from_cli(isin, timeframe, "eix", retry_on_error=retry_on_error)
-    if data:
-        is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
+                logger.info(
+                    f"[CACHE-REFRESH] {cache_file}: Alter={int(age)}s (TTL={CACHE_TTL_SECONDS}s), "
+                    f"Kerzenalter={age_cached}d, heute_geprueft={sorted(checked_sources) or 'keine'} -> aktualisiere..."
+                )
+        except json.JSONDecodeError:
+            pass
+
+    data: Optional[Dict[str, Any]] = cached_data
+    is_stale_eix = True
+    age_eix = -1
+
+    # 1. 'eix' abfragen
+    if "eix" not in checked_sources or not cache_fresh_by_ttl or data is None:
+        fresh_eix = _fetch_candlesticks_from_cli(isin, timeframe, "eix", retry_on_error=retry_on_error)
+        checked_sources.add("eix")
+        if fresh_eix:
+            data = fresh_eix
+            is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
     else:
-        is_stale_eix, age_eix = True, -1
+        is_stale_eix, age_eix = is_candles_stale(data.get("candlesticks") or [])
 
-    # Fallback auf 'gettex', falls 'eix' keine Daten oder veraltete (stale) Kerzen liefert
+    # 2. Fallback auf 'gettex'
     if is_stale_eix:
-        logger.info(f"[CANDLES-FALLBACK] {isin} ({timeframe}): 'eix' stale ({age_eix}d) -> versuche 'gettex'...")
-        data_gettex = _fetch_candlesticks_from_cli(isin, timeframe, "gettex", retry_on_error=retry_on_error)
-        if data_gettex:
-            _, age_gettex = is_candles_stale(data_gettex.get("candlesticks") or [])
-            if data is None or (age_gettex >= 0 and (age_eix < 0 or age_gettex < age_eix)):
-                logger.info(
-                    f"[CANDLES-FALLBACK-OK] {isin} ({timeframe}): Wechsle auf 'gettex' ({age_gettex}d alt statt 'eix' {age_eix}d)."
-                )
-                data = data_gettex
+        if "gettex" not in checked_sources or not cache_fresh_by_ttl:
+            logger.info(f"[CANDLES-FALLBACK] {isin} ({timeframe}): 'eix' stale ({age_eix}d) -> versuche 'gettex'...")
+            data_gettex = _fetch_candlesticks_from_cli(isin, timeframe, "gettex", retry_on_error=retry_on_error)
+            checked_sources.add("gettex")
+            if data_gettex:
+                _, age_gettex = is_candles_stale(data_gettex.get("candlesticks") or [])
+                if data is None or (age_gettex >= 0 and (age_eix < 0 or age_gettex < age_eix)):
+                    logger.info(
+                        f"[CANDLES-FALLBACK-OK] {isin} ({timeframe}): Wechsle auf 'gettex' ({age_gettex}d alt statt 'eix' {age_eix}d)."
+                    )
+                    data = data_gettex
+                else:
+                    logger.info(
+                        f"[CANDLES-FALLBACK-SKIP] {isin} ({timeframe}): 'gettex' nicht aktueller ({age_gettex}d vs. 'eix' {age_eix}d) -> bleibe bei 'eix'."
+                    )
             else:
-                logger.info(
-                    f"[CANDLES-FALLBACK-SKIP] {isin} ({timeframe}): 'gettex' nicht aktueller ({age_gettex}d vs. 'eix' {age_eix}d) -> bleibe bei 'eix'."
-                )
-        else:
-            logger.warning(f"[CANDLES-FALLBACK-FAIL] {isin} ({timeframe}): Kein Ergebnis von 'gettex' -> bleibe bei 'eix'.")
+                logger.warning(f"[CANDLES-FALLBACK-FAIL] {isin} ({timeframe}): Kein Ergebnis von 'gettex' -> bleibe bei 'eix'.")
 
     if not data:
+        logger.error(
+            f"[NO-CANDLES] {isin} ({timeframe}): Keine Kerzendaten von 'eix' oder 'gettex' erhalten!"
+        )
+        empty_payload = {
+            "isin": isin,
+            "timeframe": timeframe,
+            "candlesticks": [],
+            "_empty": True,
+            "_checked_sources": sorted(checked_sources),
+        }
+        cache_file.write_text(json.dumps(empty_payload, ensure_ascii=False), encoding="utf-8")
         return None
 
+    # 3. Fallback auf Yahoo Finance + EZB-Wechselkurs-Cache (nur fehlende Tage nachfuellen)
+    is_still_stale, _ = is_candles_stale(data.get("candlesticks") or [])
+    if is_still_stale and "yahoo" not in checked_sources:
+        data = fill_missing_candles_from_yahoo(isin, timeframe, data, cache_dir=CACHE_DIR)
+        checked_sources.add("yahoo")
+
+    data["_checked_sources"] = sorted(checked_sources)
     cache_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    # Warnung/Error nur noch, wenn nach eix, gettex UND Yahoo immer noch stale
     _check_candlesticks_freshness(isin, timeframe, data)
     return data
-
 
 def find_alert_by_price(items: List[Dict[str, Any]], target_price: float) -> Tuple[str, str]:
     best_match: Optional[Dict[str, Any]] = None
@@ -415,16 +427,13 @@ def find_alert_by_price(items: List[Dict[str, Any]], target_price: float) -> Tup
         return best_match.get("alert_id") or "Unbekannt", best_match.get("direction") or "?"
     return "Unbekannt", "?"
 
-
 def add_price_alert(
     isin: str,
     target_price: float,
     portfolio_id: str = BROKER3_PORTFOLIO_ID,
     retry_on_error: bool = False,
-    decimals: int = 3,
-) -> Tuple[Optional[str], str, str, float]:
-    formatted_price = format_target_price(target_price, target_decimals=decimals)
-    price_str = f"{formatted_price:.{decimals}f}"
+) -> Tuple[Optional[str], str, str]:
+    price_str = f"{target_price:.4f}"
     raw = run_cli(
         [
             "sc", "broker", "price-alerts", "add",
@@ -435,10 +444,10 @@ def add_price_alert(
         retry_on_error=retry_on_error,
     )
     if raw is None:
-        return None, "Unbekannt", "?", formatted_price
+        return None, "Unbekannt", "?"
     try:
         items = parse_res(raw).get("items", [])
-        aid, direction = find_alert_by_price(items, formatted_price)
-        return raw, aid, direction, formatted_price
+        aid, direction = find_alert_by_price(items, target_price)
+        return raw, aid, direction
     except (json.JSONDecodeError, ValueError, TypeError):
-        return raw, "Unbekannt", "?", formatted_price
+        return raw, "Unbekannt", "?"
