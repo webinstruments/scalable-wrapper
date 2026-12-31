@@ -1,33 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REQUIRED_VARS=("SCW_BROKER1" "SCW_BROKER2" "SCW_BROKER3")
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-# 1. Prüfen, ob alle Umgebungsvariablen gesetzt sind
-for var in "${REQUIRED_VARS[@]}"; do
-    if [[ -z "${!var:-}" ]]; then
-        echo "❌ FEHLER: Umgebungsvariable '$var' ist nicht gesetzt oder leer." >&2
-        exit 1
-    fi
-done
+# 1. Alle Keys aus env.sh (aktiv & auskommentiert) vor 'git add' prüfen
+"$SCRIPT_DIR/gcheck" --stage
 
-# 2. Alle Dateien (inkl. ungetrackter, ohne .gitignore) auf geleakte IDs prüfen
-echo "🔍 Prüfe Dateien auf sensible Portfolio-IDs vor 'git add'..."
-FOUND=0
-for var in "${REQUIRED_VARS[@]}"; do
-    val="${!var}"
-    if git grep -nI -F --untracked -- "$val"; then
-        echo "❌ TREFFER gefunden für Inhalt von $var!" >&2
-        FOUND=1
-    fi
-done
-
-if [[ "$FOUND" -ne 0 ]]; then
-    echo "🛑 'git add' abgebrochen! Bitte entferne die ID(s) zuerst aus dem Code." >&2
-    exit 1
-fi
-
-# 3. Alles stagen (inkl. verschobener/gelöschter Dateien) & kompakten Status zeigen
+# 2. Alles stagen (inkl. verschobener/gelöschter Dateien) & kompakten Status zeigen
 git add -A
 echo "✅ Alle Änderungen gestaged:"
 git status -s

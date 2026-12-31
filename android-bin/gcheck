@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:---push}"
+
+python3 - "$MODE" << 'PYEOF'
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+mode = sys.argv[1]
+if mode not in ("--stage", "--push"):
+    print(f"❌ FEHLER: Unbekannter Modus '{mode}' (erlaubt: --stage, --push).", file=sys.stderr)
+    sys.exit(1)
+
+
+def run_git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+top = run_git("rev-parse", "--show-toplevel")
+if top.returncode != 0:
+    print(top.stderr.strip() or "❌ FEHLER: Kein Git-Repository.", file=sys.stderr)
+    sys.exit(1)
+
+repo_root = Path(top.stdout.strip())
+env_file = repo_root / "env.sh"
+
+if not env_file.is_file():
+    print(f"❌ FEHLER: '{env_file}' nicht gefunden.", file=sys.stderr)
+    sys.exit(1)
+
+# Sicherstellen, dass env.sh selbst niemals getrackt, gestaged oder unignoriert ist
+env_tracked = run_git("ls-files", "--cached", "--others", "--exclude-standard", "--", "env.sh", cwd=repo_root)
+if env_tracked.stdout.strip():
+    print("❌ FEHLER: 'env.sh' wäre von Git erfasst (.gitignore prüfen / 'git rm --cached env.sh')!", file=sys.stderr)
+    sys.exit(1)
+
+# Alle Keys/Werte dynamisch aus env.sh lesen (inkl. auskommentierter Zeilen, unabhängig vom Variablennamen)
+assign_re = re.compile(r"^\s*(#+)?\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$")
+secrets: dict[str, str] = {}
+
+for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+    m = assign_re.match(raw_line)
+    if not m:
+        continue
+    is_comment, var_name, rhs = m.group(1), m.group(2), m.group(3)
+    try:
+        tokens = shlex.split(rhs, comments=True)
+        val = tokens[0] if len(tokens) == 1 else ""
+    except ValueError:
+        val = rhs.strip("\"'")
+    if not val:
+        continue
+    suffix = "auskommentiert" if is_comment else "aktiv"
+    secrets.setdefault(val, f"{var_name} ({suffix})")
+
+if not secrets:
+    print(f"❌ FEHLER: Keine Keys/Werte in '{env_file}' gefunden.", file=sys.stderr)
+    sys.exit(1)
+
+print(f"🔍 Prüfe auf geleakte Secrets ({len(secrets)} Keys aus env.sh)...")
+
+has_head = run_git("rev-parse", "--verify", "HEAD", cwd=repo_root).returncode == 0
+upstream = ""
+if has_head:
+    up = run_git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", cwd=repo_root)
+    if up.returncode == 0:
+        upstream = up.stdout.strip()
+
+found = False
+for val, label in secrets.items():
+    wt = run_git("grep", "-nI", "-F", "--untracked", "--", val, cwd=repo_root)
+    if wt.returncode == 0:
+        print(wt.stdout, end="")
+        print(f"❌ TREFFER im Arbeitsverzeichnis für {label}!", file=sys.stderr)
+        found = True
+    elif wt.returncode not in (0, 1):
+        print(wt.stderr.strip(), file=sys.stderr)
+        sys.exit(wt.returncode)
+
+    idx = run_git("grep", "-nI", "-F", "--cached", "--", val, cwd=repo_root)
+    if idx.returncode == 0:
+        print(idx.stdout, end="")
+        print(f"❌ TREFFER in gestagten Änderungen für {label}!", file=sys.stderr)
+        found = True
+    elif idx.returncode not in (0, 1):
+        print(idx.stderr.strip(), file=sys.stderr)
+        sys.exit(idx.returncode)
+
+    if mode == "--push" and has_head:
+        if upstream:
+            log_args = ("log", "-m", "--format=%h %s", "-S", val, f"{upstream}..HEAD")
+        else:
+            log_args = ("log", "-m", "--format=%h %s", "-S", val, "HEAD", "--not", "--remotes")
+        hist = run_git(*log_args, cwd=repo_root)
+        if hist.returncode != 0:
+            print(hist.stderr.strip(), file=sys.stderr)
+            sys.exit(hist.returncode)
+        if hist.stdout.strip():
+            print(f"❌ TREFFER in unpushten Commits für {label}:", file=sys.stderr)
+            print(hist.stdout.strip(), file=sys.stderr)
+            found = True
+
+if found:
+    print("🛑 Vorgang abgebrochen! Mindestens ein Key aus env.sh wurde gefunden.", file=sys.stderr)
+    sys.exit(1)
+
+print("✅ Keine geleakten Keys gefunden.")
+PYEOF
