@@ -240,3 +240,43 @@ def fill_missing_candles_from_yahoo(
         f"[YAHOO-FALLBACK-OK] {isin} ({timeframe}): {len(patched_days)} Tag(e) via '{symbol}' ({src_curr}->{target_curr}) ergaenzt."
     )
     return data
+
+
+def get_yahoo_1y_candles(symbol: str) -> Optional[Dict[str, Any]]:
+    """Laedt 1-Jahres-Tageskerzen und 52W-Meta-Daten fuer ein Yahoo-Symbol."""
+    res, url = _fetch_yahoo_chart_result(symbol, range_str="1y", interval="1d")
+    if not res:
+        logger.warning(f"[YAHOO-1Y-FAIL] {symbol} | URL={url} | Keine Chart-Daten erhalten.")
+        return None
+
+    meta = res.get("meta") or {}
+    ts_list = res.get("timestamp") or []
+    quote = (res.get("indicators", {}).get("quote") or [{}])[0]
+    opens = quote.get("open") or []
+    highs = quote.get("high") or []
+    lows = quote.get("low") or []
+    closes = quote.get("close") or []
+
+    candles: List[Dict[str, Any]] = []
+    for ts, o, h, l, c in zip(ts_list, opens, highs, lows, closes):
+        if None in (ts, o, h, l, c):
+            continue
+        candles.append({
+            "date": datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d"),
+            "open": float(o),
+            "high": float(h),
+            "low": float(l),
+            "close": float(c),
+        })
+
+    if not candles:
+        logger.warning(f"[YAHOO-1Y-EMPTY] {symbol} | URL={url} | Keine gueltigen Kerzen.")
+        return None
+
+    return {
+        "symbol": symbol,
+        "currency": (meta.get("currency") or "").upper(),
+        "fifty_two_week_low": meta.get("fiftyTwoWeekLow"),
+        "fifty_two_week_high": meta.get("fiftyTwoWeekHigh"),
+        "candles": candles,
+    }

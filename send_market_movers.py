@@ -35,6 +35,20 @@ def format_outlier(h: dict) -> str:
     return f"• {name} | 1W: {p1w} | 1M: {p1m}"
 
 
+def format_index_info(h: dict) -> str:
+    name = h.get("name") or h.get("symbol", "Unbekannt")
+    close = h.get("close", 0.0)
+    dist_high = h.get("dist_from_high_pct", 0.0)
+    dist_low = h.get("dist_from_low_pct", 0.0)
+    high = h.get("high_52w", 0.0)
+    low = h.get("low_52w", 0.0)
+    return (
+        f"• {name}: {close:.2f} | "
+        f"52W-High: {dist_high:+.2f}% ({high:.2f}) | "
+        f"52W-Low: {dist_low:+.2f}% ({low:.2f})"
+    )
+
+
 def format_low(h: dict) -> str:
     name = h.get("name") or h.get("isin", "Unbekannt")
     curr = h.get("currency", "EUR")
@@ -71,6 +85,7 @@ def main() -> None:
 
     data = json.loads(path.read_text(encoding="utf-8"))
     benchmark = data.get("benchmark")
+    index_info_hits = data.get("index_infos") or []
     all_atr = data.get("all_atr") or []
 
     pos_hits = [
@@ -90,6 +105,10 @@ def main() -> None:
         b1w = f"{benchmark['perf_1w_pct']:+.1f}%" if benchmark.get("perf_1w_pct") is not None else "n/a"
         b1m = f"{benchmark['perf_1m_pct']:+.1f}%" if benchmark.get("perf_1m_pct") is not None else "n/a"
         bench_summary = f" | NDX: {b1w} (1W), {b1m} (1M)"
+
+    if index_info_hits:
+        lines = [format_index_info(h) for h in index_info_hits]
+        log_notification(__file__, f"Index Infos ({len(lines)})", "\n".join(lines))
 
     if tight_base_hits:
         lines = [format_tight_base(h) for h in tight_base_hits]
