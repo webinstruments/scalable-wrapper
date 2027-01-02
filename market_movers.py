@@ -13,6 +13,7 @@ from common.broker_utils import (
     get_output_json_path,
     save_json,
 )
+from common.yahoo_api import get_yahoo_1y_candles
 
 MAX_DIST_FROM_LOW_PCT = 5.0    # <= 5.0% Abstand ueber dem 52-Wochen-Tief
 MAX_DIST_FROM_HIGH_PCT = -5.0  # >= -5.0% Abstand zum 52-Wochen-Hoch (nahe ATH/52W-High)
@@ -21,6 +22,12 @@ VCP_MAX_ATR_RATIO = 0.75       # 5d-ATR <= 75% der 20d-ATR (deutliche Volatilita
 OUTLIER_MIN_ATR = 0.5          # Ab +/- 0.5x skalierter ATR gilt eine Bewegung als Ausreisser
 BENCHMARK_ISIN = "IE00B53SZB19"
 BENCHMARK_NAME = "NASDAQ 100"
+INDEX_INFO_TARGETS: List[Tuple[str, str]] = [
+    ("^NDX", "NASDAQ 100"),
+    ("^GSPC", "S&P 500"),
+    ("^GDAXI", "DAX"),
+    ("^FCHI", "CAC 40"),
+]
 OUT_JSON = get_output_json_path(__file__)
 
 
@@ -143,6 +150,57 @@ def build_low_strategy(
         "crv": crv,
         "rule": rule,
     }
+
+
+def collect_index_infos() -> List[Dict[str, Any]]:
+    """Ruft waehrungsbereinigte Index-Staende (Punkte) sowie 52W-High/Low-Abstaende ueber Yahoo ab."""
+    infos: List[Dict[str, Any]] = []
+    for symbol, name in INDEX_INFO_TARGETS:
+        data = get_yahoo_1y_candles(symbol)
+        if not data:
+            continue
+
+        candles = data["candles"]
+        last = candles[-1]
+        close = float(last["close"])
+        price_date = last["date"]
+
+        lows = [c["low"] for c in candles if c["low"] > 0]
+        highs = [c["high"] for c in candles if c["high"] > 0]
+
+        meta_low = data.get("fifty_two_week_low")
+        if meta_low is not None and float(meta_low) > 0:
+            lows.append(float(meta_low))
+        meta_high = data.get("fifty_two_week_high")
+        if meta_high is not None and float(meta_high) > 0:
+            highs.append(float(meta_high))
+
+        if not lows or not highs:
+            continue
+
+        low_52w = min(lows)
+        high_52w = max(highs)
+        dist_from_low_pct = ((close - low_52w) / low_52w) * 100.0
+        dist_from_high_pct = ((close - high_52w) / high_52w) * 100.0
+
+        infos.append({
+            "symbol": symbol,
+            "name": name,
+            "currency": data.get("currency", ""),
+            "price_date": price_date,
+            "close": round(close, 2),
+            "low_52w": round(low_52w, 2),
+            "high_52w": round(high_52w, 2),
+            "dist_from_low_pct": round(dist_from_low_pct, 2),
+            "dist_from_high_pct": round(dist_from_high_pct, 2),
+        })
+        logger.info(
+            f"[INDEX] {name} ({symbol}): Stand={close:.2f} | "
+            f"52W-High={dist_from_high_pct:+.2f}% ({high_52w:.2f}) | "
+            f"52W-Low={dist_from_low_pct:+.2f}% ({low_52w:.2f})"
+        )
+    return infos
+
 
 def main() -> None:
     assets = load_assets()
@@ -289,8 +347,11 @@ def main() -> None:
     pos_outliers.sort(key=lambda x: max(x.get("atr_mult_1w") or 0.0, x.get("atr_mult_1m") or 0.0), reverse=True)
     neg_outliers.sort(key=lambda x: min(x.get("atr_mult_1w") or 0.0, x.get("atr_mult_1m") or 0.0))
 
+    index_infos = collect_index_infos()
+
     save_json(OUT_JSON, {
         "benchmark": benchmark_item,
+        "index_infos": index_infos,
         "near_low": near_low,
         "tight_bases": tight_bases,
         "pos_outliers": pos_outliers,
